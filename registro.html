@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="blank">
+  <div id="page"></div>
+
+  <script>
+    // Cadastro do auxiliar de balcão. Cria a conta fictícia e entra direto.
+    const form = { name: '', email: '', password: '', showPassword: false, accepted: false, loading: false, error: '' };
+
+    const CONTROL =
+      'h-11 w-full rounded-lg border border-themed bg-gray-50 pl-10 pr-3 text-sm text-body outline-none focus:border-brand-300 focus-ring dark:bg-gray-900';
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      UI.setTitle(t('auth.registerTitle'));
+
+      const field = (id, label, type, iconName, placeholder, value, extra) =>
+        '<div><label class="mb-2 block text-sm font-medium text-heading" for="' + id + '">' + esc(label) + '</label>' +
+        '<div class="relative">' +
+        '<span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">' + icon(iconName, { size: 18 }) + '</span>' +
+        '<input id="' + id + '" type="' + type + '" required value="' + esc(value) + '" placeholder="' + esc(placeholder) +
+        '" class="' + CONTROL + (extra ? ' pr-10' : '') + '"/>' + (extra || '') + '</div></div>';
+
+      const passwordToggle =
+        '<button type="button" data-toggle-password aria-label="' + esc(t('auth.password')) +
+        '" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">' +
+        icon(form.showPassword ? 'eye-off' : 'eye', { size: 18 }) + '</button>';
+
+      const inner =
+        '<form id="register-form" class="space-y-5">' +
+        field('name', t('auth.name'), 'text', 'user', 'Bruna Salgado', form.name) +
+        field('email', t('auth.email'), 'email', 'mail', 'voce@acervo.com', form.email) +
+        field('password', t('auth.password'), form.showPassword ? 'text' : 'password', 'lock', '••••••••', form.password, passwordToggle) +
+        '<label class="flex items-start gap-2 text-sm text-body">' +
+        '<input id="accepted" type="checkbox" required' + (form.accepted ? ' checked' : '') +
+        ' class="mt-0.5 h-4 w-4 rounded border-themed accent-brand-500"/>' +
+        '<span class="min-w-0">' + esc(t('auth.terms')) + '</span></label>' +
+        '<button type="submit"' + (form.loading ? ' disabled' : '') +
+        ' class="focus-ring flex h-11 w-full items-center justify-center rounded-lg bg-brand-500 text-sm font-medium text-white shadow-theme-xs transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-60">' +
+        (form.loading
+          ? '<span class="flex items-center gap-2"><span class="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white"></span>' +
+            esc(t('auth.registering')) + '</span>'
+          : esc(t('auth.registerCta'))) +
+        '</button>' +
+        (form.error
+          ? '<p class="rounded-lg bg-error-50 px-4 py-2 text-center text-sm text-error-600 dark:bg-error-500/15 dark:text-error-500">' + esc(form.error) + '</p>'
+          : '') +
+        '</form>';
+
+      const footer =
+        esc(t('auth.hasAccount')) +
+        ' <a href="login.html" class="font-medium text-brand-500 hover:text-brand-600">' + esc(t('auth.loginLink')) + '</a>';
+
+      document.getElementById('page').innerHTML =
+        UI.authShell(t('auth.registerTitle'), t('auth.registerSubtitle'), inner, footer);
+    };
+
+    // GOTCHA: um handler só, ligado no carregamento.
+    Bind.once('register', function () {
+      document.addEventListener('input', function (e) {
+        if (e.target.id === 'name') form.name = e.target.value;
+        else if (e.target.id === 'email') form.email = e.target.value;
+        else if (e.target.id === 'password') form.password = e.target.value;
+      });
+
+      document.addEventListener('change', function (e) {
+        if (e.target.id === 'accepted') form.accepted = e.target.checked;
+      });
+
+      document.addEventListener('click', function (e) {
+        if (!e.target.closest('[data-toggle-password]')) return;
+        form.showPassword = !form.showPassword;
+        UI.rerender();
+      });
+
+      document.addEventListener('submit', function (e) {
+        if (e.target.id !== 'register-form') return;
+        e.preventDefault();
+        form.error = '';
+        form.loading = true;
+        UI.rerender();
+
+        Auth.register(form.name, form.email, form.password).then(function (ok) {
+          form.loading = false;
+          if (!ok) {
+            form.error = UI.t('auth.loginError');
+            UI.rerender();
+            return;
+          }
+          UI.notifySuccess(UI.t('auth.registerSuccess'));
+          location.href = 'app.html';
+        });
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="app">
+  <div id="page"></div>
+
+  <script>
+    /* Circulação — o balcão inteiro em três abas:
+       - Emprestar: leitor -> exemplar, e o PRAZO DO PERFIL aparece antes de
+         confirmar (o balcão vê qual regra mandou no vencimento, não só a data).
+       - Devolver: calcula a multa na data recebida e faz a fila da obra andar.
+       - Renovar: recusa dizendo quantos leitores estão esperando. */
+    let tab = 0;
+
+    // Emprestar
+    let reader = null;
+    let readerTerm = '';
+    let lendCopy = null;
+    let lendScan = { value: '', error: '' };
+    let lendResult = null;
+
+    // Devolver
+    let returnLoan = null;
+    let returnScan = { value: '', error: '' };
+    let returnError = '';
+    let returnDone = null;
+
+    // Renovar
+    let renewLoanId = null;
+    let renewResult = null;
+
+    function freeCopies() {
+      const st = LB.get();
+      const busy = new Set(Query.activeLoans(st.loans).map((l) => l.copyId));
+      return st.copies.filter((c) => c.state === 'acervo' && !busy.has(c.id));
+    }
+
+    function outCopies() {
+      const st = LB.get();
+      const busy = new Set(Query.activeLoans(st.loans).map((l) => l.copyId));
+      return st.copies.filter((c) => busy.has(c.id));
+    }
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      // Um "agora" por render, compartilhado por prazo, multa e fila.
+      const now = UI.now();
+      UI.setTitle(t('circulation.title'));
+
+      // ---- Aba Emprestar ----
+      const preview = reader ? Query.dueDateFor(reader.profile, now, st.rules) : null;
+      const inHand = reader ? Query.activeLoansOfReader(st.loans, reader.id).length : 0;
+
+      const lendTab =
+        '<div class="grid gap-6 lg:grid-cols-2"><div class="space-y-5">' +
+        '<div><p class="mb-2 text-sm font-semibold text-heading">' + esc(t('circulation.pickReader')) + '</p>' +
+        UI.readerPicker({
+          readers: st.readers,
+          loans: st.loans,
+          rules: st.rules,
+          value: reader,
+          term: readerTerm,
+          inputId: 'reader-term',
+          pickAttr: 'data-pick-reader',
+          clearAttr: 'data-clear-reader',
+        }) +
+        '</div>' +
+        '<div><p class="mb-2 text-sm font-semibold text-heading">' + esc(t('circulation.pickCopy')) + '</p>' +
+        UI.scanner({
+          formId: 'lend-scan',
+          inputId: 'lend-tombo',
+          simulateAttr: 'data-simulate="lend"',
+          value: lendScan.value,
+          error: lendScan.error,
+        }) +
+        '</div>' +
+        (lendCopy
+          ? '<div><p class="mb-2 text-xs uppercase tracking-wide text-muted">' + esc(t('circulation.selectedCopy')) + '</p>' +
+            UI.copyRow(lendCopy, st.loans, st.readers) +
+            '<p class="mt-2 text-sm text-muted">' + esc((Query.workById(st.works, lendCopy.workId) || {}).title || '') + '</p></div>'
+          : '') +
+        '<button type="button" data-confirm-lend' + (reader && lendCopy ? '' : ' disabled') +
+        ' class="focus-ring flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand-500 text-sm font-medium text-white transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-50">' +
+        icon('check', { size: 17 }) + esc(t('circulation.confirmLend')) + '</button>' +
+        '</div><div class="space-y-4">' +
+        (reader && preview
+          ? '<div class="surface-card rounded-xl border p-5">' +
+            '<p class="flex items-center gap-2 text-sm font-semibold text-heading">' +
+            icon('calendar', { size: 16, className: 'text-brand-500' }) + esc(t('circulation.ruleApplied')) + '</p>' +
+            '<p class="mt-2 text-sm text-body">' +
+            esc(t('circulation.ruleAppliedDesc', {
+              profile: t('profile.' + reader.profile),
+              days: preview.days,
+              date: UI.fmtDate(preview.dueAt),
+            })) + '</p>' +
+            (preview.skippedSunday
+              ? '<p class="mt-2 flex items-start gap-2 rounded-lg bg-warning-50 px-3 py-2 text-xs text-warning-700 dark:bg-warning-500/10 dark:text-warning-500">' +
+                icon('info', { size: 14, className: 'mt-0.5' }) + esc(t('circulation.ruleSunday')) + '</p>'
+              : '') +
+            '<div class="mt-4 flex flex-wrap items-center gap-3 border-t border-themed pt-3 text-sm">' +
+            UI.statusPill('profile', reader.profile, 'sm') +
+            '<span class="text-muted">' + esc(t('circulation.inHand', { items: inHand, max: preview.maxItems })) + '</span>' +
+            '</div></div>'
+          : '') +
+        (lendResult
+          ? UI.notice(
+              lendResult.ok ? 'success' : 'error',
+              lendResult.ok ? 'check-circle' : 'alert-circle',
+              lendResult.message,
+              lendResult.ok && lendResult.sunday ? '<p>' + esc(t('circulation.ruleSunday')) + '</p>' : ''
+            )
+          : '') +
+        '</div></div>';
+
+      // ---- Aba Devolver ----
+      let returnCard = '';
+      if (returnLoan) {
+        const work = Query.workById(st.works, returnLoan.copy.workId);
+        const holder = Query.readerById(st.readers, returnLoan.loan.readerId);
+        // A multa é recalculada aqui, na data consultada — nunca lida de um campo.
+        const fine = Query.fineFor(st.loans, st.copies, st.works, st.readers, st.rules, returnLoan.loan.id, now);
+        returnCard =
+          '<div class="surface-card rounded-xl border p-5">' +
+          '<p class="text-sm font-semibold text-heading">' + esc(work ? work.title : '') + '</p>' +
+          '<p class="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted">' +
+          '<span class="font-mono">' + esc(returnLoan.copy.tombo) + '</span><span>·</span>' +
+          '<span>' + esc(holder ? holder.name : '') + '</span></p>' +
+          '<div class="mt-3 flex flex-wrap items-center gap-3">' + UI.dueBadge(returnLoan.loan, now, 'sm') +
+          '<span class="text-xs text-muted">' + esc(t('due.dueAt') + ' ' + UI.fmtDate(returnLoan.loan.dueAt)) + '</span></div>' +
+          (fine.lateDays > 0 ? '<div class="mt-4">' + UI.fineMemo(fine, { growing: true, compact: true }) + '</div>' : '') +
+          '<button type="button" data-confirm-return class="focus-ring mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand-500 text-sm font-medium text-white transition hover:bg-brand-600">' +
+          icon('undo', { size: 17 }) + esc(t('circulation.returnConfirm')) + '</button></div>';
+      }
+
+      const returnTab =
+        '<div class="grid gap-6 lg:grid-cols-2"><div class="space-y-5"><div>' +
+        '<p class="mb-1 text-sm font-semibold text-heading">' + esc(t('circulation.returnTitle')) + '</p>' +
+        '<p class="mb-3 text-sm text-muted">' + esc(t('circulation.returnDesc')) + '</p>' +
+        UI.scanner({
+          formId: 'return-scan',
+          inputId: 'return-tombo',
+          simulateAttr: 'data-simulate="return"',
+          value: returnScan.value,
+          error: returnScan.error,
+        }) +
+        '</div>' +
+        (returnError ? UI.notice('error', 'alert-circle', returnError) : '') +
+        returnCard +
+        '</div><div class="space-y-4">' +
+        (returnDone
+          ? UI.notice('success', 'check-circle', t('circulation.returnDone'), '<p>' + esc(returnDone.title) + '</p>') +
+            (returnDone.fine.lateDays > 0
+              ? '<div>' + UI.fineMemo(returnDone.fine) +
+                '<p class="mt-2 text-sm text-error-600 dark:text-error-500">' +
+                esc(t('circulation.returnFine', { amount: UI.fmtCurrency(returnDone.fine.amount) })) + '</p></div>'
+              : UI.notice('info', 'check', t('circulation.returnNoFine'))) +
+            // A devolução move a fila: quem estava esperando é chamado, quem
+            // perdeu o prazo cede a vez.
+            (returnDone.promotedName
+              ? UI.notice('success', 'bookmark', t('circulation.returnPromoted', { name: returnDone.promotedName }))
+              : '') +
+            (returnDone.expired > 0
+              ? UI.notice('warning', 'clock', t('circulation.returnExpired', { count: returnDone.expired }))
+              : '')
+          : '') +
+        '</div></div>';
+
+      // ---- Aba Renovar ----
+      const openLoans = Query.activeLoans(st.loans)
+        .slice()
+        .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
+        .slice(0, 40);
+
+      const renewCheck = renewLoanId
+        ? Query.canRenew(st.loans, st.holds, st.copies, st.readers, st.rules, renewLoanId, now)
+        : null;
+
+      let renewCard = '';
+      if (renewCheck && renewLoanId) {
+        const loan = Query.loanById(st.loans, renewLoanId);
+        const copy = loan ? Query.copyById(st.copies, loan.copyId) : undefined;
+        const work = copy ? Query.workById(st.works, copy.workId) : undefined;
+        const holder = loan ? Query.readerById(st.readers, loan.readerId) : undefined;
+        if (loan && work && holder) {
+          const verdict = renewCheck.ok
+            ? UI.notice(
+                'success',
+                'check-circle',
+                t('circulation.renewAllowed', { used: renewCheck.used, max: renewCheck.max }),
+                '<p>' + esc(t('due.dueAt') + ': ' + UI.fmtDate(renewCheck.nextDueAt)) + '</p>'
+              )
+            : UI.notice(
+                'error',
+                'alert-circle',
+                t('circulation.renewRefused'),
+                '<p>' +
+                  esc(
+                    renewCheck.reason === 'fila'
+                      ? t('circulation.renewRefusedQueue', { count: renewCheck.waiting || 0 })
+                      : renewCheck.reason === 'limite'
+                        ? t('circulation.renewRefusedLimit', { used: renewCheck.used, max: renewCheck.max })
+                        : t('circulation.renewRefusedLate', { days: renewCheck.lateDays || 0 })
+                  ) +
+                  '</p>'
+              );
+
+          renewCard =
+            '<div class="surface-card rounded-xl border p-5">' +
+            '<p class="text-sm font-semibold text-heading">' + esc(work.title) + '</p>' +
+            '<p class="mt-0.5 text-xs text-muted">' + esc(t('circulation.loanOf', { name: holder.name })) + '</p>' +
+            '<div class="mt-4">' + verdict + '</div>' +
+            '<button type="button" data-confirm-renew' + (renewCheck.ok ? '' : ' disabled') +
+            ' class="focus-ring mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand-500 text-sm font-medium text-white transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-50">' +
+            icon('undo', { size: 17 }) + esc(t('circulation.renewConfirm')) + '</button></div>';
+        }
+      }
+
+      const renewTab =
+        '<div class="grid gap-6 lg:grid-cols-2"><div>' +
+        '<p class="mb-1 text-sm font-semibold text-heading">' + esc(t('circulation.renewTitle')) + '</p>' +
+        '<p class="mb-3 text-sm text-muted">' + esc(t('circulation.renewDesc')) + '</p>' +
+        (openLoans.length
+          ? '<ul class="max-h-125 divide-y divide-themed overflow-y-auto rounded-xl border border-themed">' +
+            openLoans
+              .map(function (loan) {
+                const copy = Query.copyById(st.copies, loan.copyId);
+                const work = copy ? Query.workById(st.works, copy.workId) : undefined;
+                const holder = Query.readerById(st.readers, loan.readerId);
+                if (!copy || !work || !holder) return '';
+                const waiting = Query.waitingCount(st.holds, work.id);
+                const selected = renewLoanId === loan.id;
+                return (
+                  '<li><button type="button" data-pick-loan="' + loan.id + '"' +
+                  ' class="flex w-full items-center gap-3 px-4 py-3 text-left transition ' +
+                  (selected ? 'bg-brand-25 dark:bg-brand-500/10' : 'hover:bg-gray-50 dark:hover:bg-gray-800') + '">' +
+                  UI.avatar(holder.avatar, holder.name, 'sm') +
+                  '<div class="min-w-0 flex-1">' +
+                  '<p class="truncate text-sm font-medium text-heading">' + esc(work.title) + '</p>' +
+                  '<p class="truncate text-xs text-muted">' + esc(holder.name) + ' · <span class="font-mono">' + esc(copy.tombo) + '</span></p></div>' +
+                  (waiting > 0
+                    ? '<span class="shrink-0 rounded-full bg-warning-50 px-2 py-0.5 text-[11px] font-medium text-warning-700 dark:bg-warning-500/15 dark:text-warning-500">' +
+                      esc(t('work.waiting', { count: waiting })) + '</span>'
+                    : '') +
+                  UI.dueBadge(loan, now, 'sm') + '</button></li>'
+                );
+              })
+              .join('') +
+            '</ul>'
+          : UI.emptyState({ icon: 'book', title: t('circulation.noActiveLoans') })) +
+        '</div><div class="space-y-4">' + renewCard +
+        (renewResult
+          ? UI.notice(renewResult.ok ? 'success' : 'error', renewResult.ok ? 'check-circle' : 'alert-circle', renewResult.message)
+          : '') +
+        '</div></div>';
+
+      const panels = [lendTab, returnTab, renewTab];
+
+      document.getElementById('page').innerHTML =
+        '<div>' +
+        UI.pageHeader({
+          title: t('circulation.title'),
+          subtitle: t('circulation.subtitle'),
+          crumbs: [{ label: t('appNav.dashboard'), href: 'app.html' }, { label: t('circulation.title') }],
+        }) +
+        '<div class="surface-card rounded-2xl border p-5">' +
+        UI.tabs(
+          [
+            { label: t('circulation.tabLend'), icon: 'book-open' },
+            { label: t('circulation.tabReturn'), icon: 'undo' },
+            { label: t('circulation.tabRenew'), icon: 'refresh-cw' },
+          ],
+          tab
+        ) +
+        '<div class="pt-5 text-sm text-body" role="tabpanel">' + panels[tab] + '</div></div>' +
+        // A contagem sai da mesma derivação que a ficha pública usa.
+        '<p class="mt-4 text-xs text-muted">' +
+        esc(t('common.availableCount', { count: freeCopies().length }) + ' · ' + t('availability.derived')) + '</p>' +
+        '</div>';
+    };
+
+    // ---- Ações ------------------------------------------------------------
+
+    function readTombo(raw, target) {
+      const st = LB.get();
+      const tombo = String(raw || '').trim();
+      if (!tombo) return;
+      const copy = Query.copyByTombo(st.copies, tombo);
+      if (!copy) {
+        const scan = target === 'lend' ? lendScan : returnScan;
+        scan.error = UI.t('circulation.scanNotFound', { tombo: tombo });
+        UI.rerender();
+        return;
+      }
+      if (target === 'lend') {
+        lendScan = { value: '', error: '' };
+        lendCopy = copy;
+        lendResult = null;
+      } else {
+        returnScan = { value: '', error: '' };
+        returnDone = null;
+        const loan = Query.activeLoanOfCopy(st.loans, copy.id);
+        if (!loan) {
+          returnError = UI.t('circulation.returnNoLoan', { tombo: copy.tombo });
+          returnLoan = null;
+        } else {
+          returnError = '';
+          returnLoan = { loan: loan, copy: copy };
+        }
+      }
+      UI.rerender();
+    }
+
+    /* Sem aleatoriedade real: gira pela lista a partir do relógio, para a
+       demonstração variar sem depender de um sorteio escondido. */
+    function simulate(target) {
+      const pool = target === 'lend' ? freeCopies() : outCopies();
+      if (!pool.length) return;
+      const copy = pool[Math.floor(Date.now() / 1000) % pool.length];
+      readTombo(copy.tombo, target);
+    }
+
+    function confirmLend() {
+      if (!reader || !lendCopy) return;
+      const result = LB.lend(lendCopy.id, reader.id, UI.now(), 'Balcão');
+
+      if (!result.ok) {
+        const message =
+          result.reason === 'limite-itens'
+            ? UI.t('circulation.lendRefusedLimit', { inHand: result.inHand, max: result.maxItems })
+            : result.reason === 'suspenso'
+              ? UI.t('circulation.lendRefusedSuspended')
+              : result.reason === 'exemplar-ocupado'
+                ? UI.t('circulation.lendRefusedBusy')
+                : result.reason === 'reservado'
+                  ? UI.t('circulation.lendRefusedHold', { name: result.holderName })
+                  : UI.t('circulation.lendRefusedNoCopy');
+        lendResult = { ok: false, message: message };
+        UI.notifyError(message);
+        UI.rerender();
+        return;
+      }
+
+      const message = UI.t('circulation.lendDone', { date: UI.fmtDate(result.applied.dueAt) });
+      lendResult = { ok: true, message: message, sunday: result.applied.skippedSunday };
+      lendCopy = null;
+      UI.notifySuccess(message);
+    }
+
+    function confirmReturn() {
+      if (!returnLoan) return;
+      const st = LB.get();
+      const work = Query.workById(st.works, returnLoan.copy.workId);
+      const result = LB.returnCopy(returnLoan.loan.id, UI.now());
+      if (!result.ok || !result.fine) return;
+
+      const promoted = result.promoted ? Query.readerById(LB.get().readers, result.promoted.readerId) : null;
+      returnDone = {
+        fine: result.fine,
+        promotedName: promoted ? promoted.name : null,
+        expired: result.expired ? result.expired.length : 0,
+        title: work ? work.title : '',
+      };
+      returnLoan = null;
+      UI.notifySuccess(UI.t('circulation.returnDone'));
+    }
+
+    function confirmRenew() {
+      if (!renewLoanId) return;
+      const result = LB.renew(renewLoanId, UI.now());
+      if (result.ok && result.dueAt) {
+        const message = UI.t('circulation.renewDone', { date: UI.fmtDate(result.dueAt) });
+        renewResult = { ok: true, message: message };
+        UI.notifySuccess(message);
+        return;
+      }
+      const message =
+        result.reason === 'fila'
+          ? UI.t('circulation.renewRefusedQueue', { count: result.waiting || 0 })
+          : result.reason === 'limite'
+            ? UI.t('circulation.renewRefusedLimit', { used: result.used, max: result.max })
+            : UI.t('circulation.renewRefusedLate', { days: result.lateDays || 0 });
+      renewResult = { ok: false, message: message };
+      UI.notifyError(message);
+      UI.rerender();
+    }
+
+    /* GOTCHA: todos os listeners são delegados no `document` e ligados UMA vez.
+       `#page` sobrevive ao re-render; religar aqui faria cada clique valer por
+       dois depois da primeira troca de aba ou de idioma. */
+    Bind.once('circulation', function () {
+      document.addEventListener('input', function (e) {
+        const id = e.target.id;
+        if (id === 'reader-term') {
+          readerTerm = e.target.value;
+          UI.queueRerender();
+        } else if (id === 'lend-tombo') {
+          lendScan.value = e.target.value;
+          lendScan.error = '';
+        } else if (id === 'return-tombo') {
+          returnScan.value = e.target.value;
+          returnScan.error = '';
+        }
+      });
+
+      document.addEventListener('submit', function (e) {
+        if (e.target.id === 'lend-scan') {
+          e.preventDefault();
+          readTombo(lendScan.value, 'lend');
+        } else if (e.target.id === 'return-scan') {
+          e.preventDefault();
+          readTombo(returnScan.value, 'return');
+        }
+      });
+
+      document.addEventListener('click', function (e) {
+        const tabBtn = e.target.closest('[data-tab]');
+        if (tabBtn) {
+          tab = Number(tabBtn.getAttribute('data-tab'));
+          lendResult = null;
+          returnError = '';
+          renewResult = null;
+          UI.rerender();
+          return;
+        }
+
+        const pickReader = e.target.closest('[data-pick-reader]');
+        if (pickReader) {
+          reader = Query.readerById(LB.get().readers, Number(pickReader.getAttribute('data-pick-reader')));
+          readerTerm = '';
+          lendResult = null;
+          UI.rerender();
+          return;
+        }
+        if (e.target.closest('[data-clear-reader]')) {
+          reader = null;
+          lendResult = null;
+          UI.rerender();
+          return;
+        }
+
+        const sim = e.target.closest('[data-simulate]');
+        if (sim) {
+          simulate(sim.getAttribute('data-simulate'));
+          return;
+        }
+
+        if (e.target.closest('[data-confirm-lend]')) {
+          confirmLend();
+          return;
+        }
+        if (e.target.closest('[data-confirm-return]')) {
+          confirmReturn();
+          return;
+        }
+
+        const pickLoan = e.target.closest('[data-pick-loan]');
+        if (pickLoan) {
+          renewLoanId = Number(pickLoan.getAttribute('data-pick-loan'));
+          renewResult = null;
+          UI.rerender();
+          return;
+        }
+        if (e.target.closest('[data-confirm-renew]')) {
+          confirmRenew();
+        }
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="app">
+  <div id="page"></div>
+
+  <script>
+    // Reservas: uma fila por obra, com posição, prazo de retirada e expiração.
+    // A posição não é gravada — é o índice na ordem de chegada.
+    const STATUSES = ['fila', 'disponivel', 'retirada', 'expirada', 'cancelada'];
+
+    let term = '';
+    let status = '';
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      const now = UI.now();
+      UI.setTitle(t('holds.title'));
+
+      const ready = st.holds.filter((h) => h.status === 'disponivel');
+      const expiredNow = ready.filter((h) => Query.holdExpired(h, now)).length;
+
+      // Uma fila por obra: agrupar aqui deixa a posição visível como o que ela
+      // é, um índice na ordem de chegada, e não um número gravado na reserva.
+      const byWork = new Map();
+      const q = term.trim().toLowerCase();
+      for (const hold of st.holds) {
+        if (status && hold.status !== status) continue;
+        const work = Query.workById(st.works, hold.workId);
+        if (!work) continue;
+        if (q && work.title.toLowerCase().indexOf(q) === -1) continue;
+        byWork.set(hold.workId, (byWork.get(hold.workId) || []).concat([hold]));
+      }
+
+      const groups = Array.from(byWork.entries())
+        .map((entry) => ({ work: Query.workById(st.works, entry[0]), holds: entry[1] }))
+        .sort(function (a, b) {
+          const openA = a.holds.filter((h) => h.status === 'fila' || h.status === 'disponivel').length;
+          const openB = b.holds.filter((h) => h.status === 'fila' || h.status === 'disponivel').length;
+          return openB - openA;
+        });
+
+      const actionsFor = (hold) =>
+        hold.status === 'disponivel' || hold.status === 'fila'
+          ? '<div class="flex items-center gap-1">' +
+            (hold.status === 'disponivel'
+              ? '<button type="button" data-pickup="' + hold.id + '" class="flex h-8 items-center gap-1.5 rounded-lg border border-themed px-2.5 text-xs font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+                icon('check', { size: 14 }) + esc(t('holds.pickUp')) + '</button>'
+              : '') +
+            '<button type="button" data-cancel="' + hold.id + '" title="' + esc(t('holds.cancel')) +
+            '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-error-50 hover:text-error-500 dark:hover:bg-error-500/10">' +
+            icon('x', { size: 16 }) + '</button></div>'
+          : '';
+
+      const body = groups.length
+        ? '<div class="space-y-5">' +
+          groups
+            .map(function (group) {
+              const info = Query.availabilityOf(st.copies, st.loans, group.work.id);
+              return (
+                '<section class="surface-card rounded-2xl border">' +
+                '<div class="flex flex-wrap items-center justify-between gap-3 border-b border-themed p-5">' +
+                '<div class="min-w-0">' +
+                '<a href="app-obra.html?id=' + group.work.id + '" class="block truncate text-base font-semibold text-heading hover:text-brand-600 dark:hover:text-brand-400">' +
+                esc(t('holds.queueOf', { title: group.work.title })) + '</a>' +
+                '<p class="truncate text-xs text-muted">' + esc(group.work.authors.join(', ')) + '</p></div>' +
+                UI.availabilityPill(info, { size: 'sm' }) + '</div>' +
+                '<div class="px-5">' +
+                UI.holdQueue(group.holds, st.readers, now, { showClosed: true, actions: actionsFor }) +
+                '</div></section>'
+              );
+            })
+            .join('') +
+          '</div>'
+        : '<div class="surface-card rounded-2xl border">' +
+          UI.emptyState({ icon: 'bookmark', title: t('holds.empty'), description: t('holds.emptyDesc') }) +
+          '</div>';
+
+      document.getElementById('page').innerHTML =
+        '<div>' +
+        UI.pageHeader({
+          title: t('holds.title'),
+          subtitle: t('holds.subtitle'),
+          crumbs: [{ label: t('appNav.dashboard'), href: 'app.html' }, { label: t('holds.title') }],
+          action:
+            '<button type="button" data-refresh class="inline-flex h-11 items-center gap-2 rounded-lg bg-brand-500 px-5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+            icon('refresh-cw', { size: 17 }) + esc(t('holds.refresh')) + '</button>',
+        }) +
+        (ready.length
+          ? '<div class="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-success-200 bg-success-50 p-4 text-sm text-success-700 dark:border-success-500/30 dark:bg-success-500/10 dark:text-success-500">' +
+            icon('bookmark', { size: 18 }) +
+            '<span class="font-medium">' + esc(t('holds.readyBanner', { count: ready.length })) + '</span>' +
+            (expiredNow > 0
+              ? '<span class="rounded-full bg-warning-100 px-2.5 py-1 text-xs font-medium text-warning-700 dark:bg-warning-500/20 dark:text-warning-500">' +
+                esc(t('holds.expiredToday') + ' · ' + expiredNow) + '</span>'
+              : '') +
+            '</div>'
+          : '') +
+        UI.filterBar({
+          searchId: 'h-term',
+          search: term,
+          searchPlaceholder: t('catalog.placeholder'),
+          controls: UI.filterSelect({
+            id: 'h-status',
+            value: status,
+            options: [{ value: '', label: t('holds.anyStatus') }].concat(
+              STATUSES.map((s) => ({ value: s, label: t('holdStatus.' + s) }))
+            ),
+          }),
+        }) +
+        body +
+        '<p class="mt-5 text-xs text-muted">' + esc(t('how.holdDesc', { days: st.rules.holdValidDays })) + '</p>' +
+        '</div>';
+    };
+
+    // GOTCHA: um handler só, ligado no carregamento — nunca dentro do render.
+    Bind.once('holds', function () {
+      document.addEventListener('input', function (e) {
+        if (e.target.id !== 'h-term') return;
+        term = e.target.value;
+        UI.queueRerender();
+      });
+
+      document.addEventListener('change', function (e) {
+        if (e.target.id !== 'h-status') return;
+        status = e.target.value;
+        UI.rerender();
+      });
+
+      document.addEventListener('click', function (e) {
+        if (e.target.closest('[data-refresh]')) {
+          // O `now` da página entra como parâmetro: a mesma passada, repetida
+          // com a mesma data, produz sempre a mesma fila.
+          const now = UI.now();
+          const st = LB.get();
+          const preview = Query.refreshAllHolds(st.holds, now, st.rules);
+          LB.refreshHolds(now);
+          if (preview.expired.length || preview.promoted) UI.notifySuccess(UI.t('holds.refreshDone'));
+          else UI.notify(UI.t('holds.refreshNothing'), 'info');
+          return;
+        }
+
+        const pickup = e.target.closest('[data-pickup]');
+        if (pickup) {
+          LB.pickUpHold(Number(pickup.getAttribute('data-pickup')), UI.now());
+          UI.notifySuccess(UI.t('holds.pickedUp'));
+          return;
+        }
+
+        const cancel = e.target.closest('[data-cancel]');
+        if (cancel) {
+          LB.cancelHold(Number(cancel.getAttribute('data-cancel')));
+          UI.notifySuccess(UI.t('holds.canceled'));
+        }
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

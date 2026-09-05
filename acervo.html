@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="public">
+  <div id="page"></div>
+
+  <script>
+    // Acervo: busca por título/autoria/ISBN com filtros de assunto, idioma, ano
+    // e "só disponíveis" — este último passa por `isAvailable`, que conta os
+    // exemplares livres na hora; nunca lê um campo gravado na obra.
+    const PAGE_SIZE = 12;
+    const YEAR_RANGES = [
+      { value: '2020-2026', label: '2020 — 2026' },
+      { value: '2013-2019', label: '2013 — 2019' },
+      { value: '2005-2012', label: '2005 — 2012' },
+    ];
+    const SORTS = ['recent', 'title', 'author', 'year', 'popular'];
+
+    // A URL manda: /acervo.html?q=...&assunto=...&ordem=...
+    const filters = Object.assign({}, Query.EMPTY_FILTERS);
+    let page = 1;
+
+    (function readUrl() {
+      // `UI` só existe depois do layout.js: aqui a query é lida direto.
+      const q = new URLSearchParams(location.search);
+      const st = LB.get();
+      const subject = q.get('assunto');
+      filters.term = q.get('q') || '';
+      const found = subject ? Query.subjectBySlug(st.subjects, subject) : null;
+      filters.subjectId = found ? found.id : null;
+      const ordem = q.get('ordem');
+      if (SORTS.indexOf(ordem) !== -1) filters.sort = ordem;
+    })();
+
+    function update(patch) {
+      Object.assign(filters, patch);
+      page = 1;
+      UI.rerender();
+    }
+
+    function clearFilters() {
+      Object.assign(filters, Query.EMPTY_FILTERS);
+      page = 1;
+      history.replaceState(null, '', location.pathname);
+      UI.rerender();
+    }
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      UI.setTitle(t('catalog.title'));
+
+      const view = State.get().catalogView;
+      const languages = Array.from(new Set(st.works.map((w) => w.language))).sort();
+      const results = Query.filterWorks(st.works, st.copies, st.loans, filters);
+      const totalPages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
+      if (page > totalPages) page = totalPages;
+      const pageItems = results.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+      const hasFilters =
+        filters.term || filters.subjectId || filters.language || filters.year || filters.onlyAvailable;
+
+      const viewToggle =
+        '<div class="flex items-center gap-2">' +
+        '<div class="inline-flex overflow-hidden rounded-lg border border-themed">' +
+        ['grid', 'list']
+          .map(
+            (mode) =>
+              '<button type="button" data-view="' + mode + '" aria-label="' + esc(t('common.' + mode)) +
+              '" class="flex h-9 w-9 items-center justify-center transition ' +
+              (view === mode ? 'bg-brand-500 text-white' : 'text-muted hover:text-heading') + '">' +
+              icon(mode === 'grid' ? 'grid' : 'list', { size: 16 }) + '</button>'
+          )
+          .join('') +
+        '</div>' +
+        (hasFilters
+          ? '<button type="button" data-clear class="h-9 rounded-lg border border-themed px-3 text-sm font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+            esc(t('common.clearFilters')) + '</button>'
+          : '') +
+        '</div>';
+
+      const controls =
+        UI.filterSelect({
+          id: 'f-subject',
+          value: filters.subjectId ? String(filters.subjectId) : '',
+          options: [{ value: '', label: t('catalog.anySubject') }].concat(
+            st.subjects.map((s) => ({ value: s.id, label: s.name }))
+          ),
+        }) +
+        UI.filterSelect({
+          id: 'f-language',
+          value: filters.language,
+          options: [{ value: '', label: t('catalog.anyLanguage') }].concat(
+            languages.map((code) => ({ value: code, label: code }))
+          ),
+        }) +
+        UI.filterSelect({
+          id: 'f-year',
+          value: filters.year,
+          options: [{ value: '', label: t('catalog.anyYear') }].concat(YEAR_RANGES),
+        }) +
+        UI.filterSelect({
+          id: 'f-sort',
+          label: t('common.sortBy'),
+          value: filters.sort,
+          options: SORTS.map((s) => ({ value: s, label: t('catalog.sort.' + s) })),
+        }) +
+        UI.filterCheckbox({ id: 'f-available', label: t('catalog.onlyAvailable'), checked: filters.onlyAvailable });
+
+      const grid = pageItems.length
+        ? '<div class="' +
+          (view === 'grid'
+            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6'
+            : 'grid gap-3') +
+          '">' +
+          pageItems.map((w) => UI.workCard(w, st.copies, st.loans, st.subjects, { view: view })).join('') +
+          '</div>' +
+          '<div class="mt-10">' + UI.pagination(page, totalPages) + '</div>'
+        : UI.emptyState({
+            icon: 'book',
+            title: t('catalog.empty'),
+            description: t('catalog.emptyDesc'),
+            action:
+              '<button type="button" data-clear class="rounded-lg bg-brand-500 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+              esc(t('common.clearFilters')) + '</button>',
+          });
+
+      document.getElementById('page').innerHTML =
+        '<div class="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">' +
+        '<header class="mb-6">' +
+        '<h1 class="text-2xl font-bold text-heading sm:text-title-sm">' + esc(t('catalog.title')) + '</h1>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(t('catalog.subtitle')) + '</p></header>' +
+        UI.filterBar({
+          searchId: 'f-term',
+          search: filters.term,
+          searchPlaceholder: t('catalog.placeholder'),
+          controls: controls,
+          action: viewToggle,
+        }) +
+        '<p class="mb-4 text-sm text-muted">' + esc(t('catalog.found', { count: results.length })) + '</p>' +
+        grid +
+        '</div>';
+    };
+
+    // GOTCHA: um handler só, ligado no carregamento — nunca dentro do render.
+    Bind.once('catalog', function () {
+      document.addEventListener('input', function (e) {
+        if (e.target.id === 'f-term') {
+          filters.term = e.target.value;
+          page = 1;
+          UI.queueRerender();
+        }
+      });
+
+      document.addEventListener('change', function (e) {
+        const id = e.target.id;
+        if (id === 'f-subject') update({ subjectId: e.target.value ? Number(e.target.value) : null });
+        else if (id === 'f-language') update({ language: e.target.value });
+        else if (id === 'f-year') update({ year: e.target.value });
+        else if (id === 'f-sort') update({ sort: e.target.value });
+        else if (id === 'f-available') update({ onlyAvailable: e.target.checked });
+      });
+
+      document.addEventListener('click', function (e) {
+        const viewBtn = e.target.closest('[data-view]');
+        if (viewBtn) {
+          State.setCatalogView(viewBtn.getAttribute('data-view'));
+          return;
+        }
+        if (e.target.closest('[data-clear]')) {
+          clearFilters();
+          return;
+        }
+        const pageBtn = e.target.closest('[data-page]');
+        if (pageBtn) {
+          page = Number(pageBtn.getAttribute('data-page'));
+          UI.rerender();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

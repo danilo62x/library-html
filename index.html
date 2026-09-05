@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="public">
+  <div id="page"></div>
+
+  <script>
+    // Estado local da busca do hero.
+    let term = '';
+
+    // Início: busca em destaque, novidades no acervo, mais emprestados,
+    // coleções em destaque e o horário das três unidades.
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      UI.setTitle();
+
+      const arrivals = Query.newArrivals(st.works, 6);
+      const popular = Query.mostBorrowed(st.works, st.loans, st.copies, 6);
+      const out = Query.activeLoans(st.loans).length;
+
+      const stats = [
+        { icon: 'book', label: t('home.stats.works'), value: UI.fmtNumber(st.works.length) },
+        { icon: 'layers', label: t('home.stats.copies'), value: UI.fmtNumber(st.copies.length) },
+        { icon: 'users', label: t('home.stats.readers'), value: UI.fmtNumber(st.readers.filter((r) => r.active).length) },
+        { icon: 'clock', label: t('home.stats.loans'), value: UI.fmtNumber(out) },
+      ];
+
+      // ---- Busca em destaque ----
+      // A capa é `absolute inset-0` e o conteúdo é `relative`: nada de -z-10,
+      // que jogaria a imagem atrás do fundo do layout e sumiria com ela.
+      const hero =
+        '<section class="relative isolate overflow-hidden border-b border-themed">' +
+        '<div class="absolute inset-0">' +
+        '<img src="' + esc(Data.lbImage('hero-biblioteca', 1600, 900)) + '" alt="" class="h-full w-full object-cover"/>' +
+        '<div class="absolute inset-0 bg-gray-900/80 backdrop-blur-sm"></div></div>' +
+        '<div class="relative mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 lg:py-24"><div class="max-w-3xl">' +
+        '<p class="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white/90 backdrop-blur">' +
+        icon('library', { size: 13 }) + esc(t('home.hero.eyebrow')) + '</p>' +
+        '<h1 class="mt-5 text-3xl font-bold text-white sm:text-title-md lg:text-title-lg">' + esc(t('home.hero.title')) + '</h1>' +
+        '<p class="mt-4 max-w-2xl text-base text-white/80">' + esc(t('home.hero.subtitle')) + '</p>' +
+        '<form id="hero-search" class="mt-8 flex flex-col gap-3 sm:flex-row">' +
+        '<div class="relative flex-1">' +
+        '<span class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-gray-400">' + icon('search', { size: 20 }) + '</span>' +
+        '<input id="hero-term" value="' + esc(term) + '" placeholder="' + esc(t('home.hero.placeholder')) +
+        '" aria-label="' + esc(t('common.search')) +
+        '" class="focus-ring h-13 w-full rounded-xl border border-white/20 bg-white/95 py-3.5 pl-12 pr-4 text-sm text-gray-900 placeholder:text-gray-500 dark:bg-gray-dark/95 dark:text-white"/></div>' +
+        '<button type="submit" class="flex h-13 items-center justify-center gap-2 rounded-xl bg-brand-500 px-6 py-3.5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+        icon('search', { size: 17 }) + esc(t('home.hero.cta')) + '</button></form>' +
+        '<div class="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-white/70">' +
+        '<a href="acervo.html" class="inline-flex items-center gap-1.5 hover:text-white">' + icon('filter', { size: 15 }) + esc(t('home.hero.advanced')) + '</a>' +
+        '<a href="como-funciona.html" class="inline-flex items-center gap-1.5 hover:text-white">' + icon('help', { size: 15 }) + esc(t('home.hero.secondary')) + '</a>' +
+        '</div>' +
+        '<dl class="mt-12 grid grid-cols-2 gap-4 lg:grid-cols-4">' +
+        stats
+          .map(
+            (stat) =>
+              '<div class="rounded-2xl border border-white/15 bg-white/10 p-4 backdrop-blur">' +
+              '<dt class="flex items-center gap-2 text-xs text-white/70">' + icon(stat.icon, { size: 15 }) + esc(stat.label) + '</dt>' +
+              '<dd class="mt-2 text-2xl font-bold text-white">' + esc(stat.value) + '</dd></div>'
+          )
+          .join('') +
+        '</dl></div></div></section>';
+
+      const sectionHead = (title, desc, href, label) =>
+        '<div class="mb-6 flex flex-wrap items-end justify-between gap-3"><div>' +
+        '<h2 class="text-xl font-bold text-heading sm:text-title-sm">' + esc(title) + '</h2>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(desc) + '</p></div>' +
+        (href
+          ? '<a href="' + href + '" class="inline-flex items-center gap-1.5 text-sm font-medium text-brand-600 hover:text-brand-700 dark:text-brand-400">' +
+            esc(label) + icon('arrow-right', { size: 16 }) + '</a>'
+          : '') +
+        '</div>';
+
+      // ---- Novidades ----
+      const newArrivals =
+        '<section class="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">' +
+        sectionHead(t('home.newArrivals'), t('home.newArrivalsDesc'), 'acervo.html?ordem=recent', t('common.viewAll')) +
+        '<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">' +
+        arrivals.map((w) => UI.workCard(w, st.copies, st.loans, st.subjects)).join('') +
+        '</div></section>';
+
+      // ---- Mais emprestados ----
+      const mostBorrowed =
+        '<section class="border-y border-themed bg-gray-50 py-14 dark:bg-gray-900/40">' +
+        '<div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">' +
+        sectionHead(t('home.mostBorrowed'), t('home.mostBorrowedDesc'), 'acervo.html?ordem=popular', t('common.viewAll')) +
+        '<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">' +
+        popular
+          .map((row) =>
+            UI.workCard(row.work, st.copies, st.loans, st.subjects, {
+              view: 'list',
+              footer: t('home.borrowedTimes', { count: row.count }),
+            })
+          )
+          .join('') +
+        '</div></div></section>';
+
+      // ---- Coleções ----
+      const subjects =
+        '<section class="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8"><div class="mb-6">' +
+        '<h2 class="text-xl font-bold text-heading sm:text-title-sm">' + esc(t('home.subjects')) + '</h2>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(t('home.subjectsDesc')) + '</p></div>' +
+        '<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">' +
+        st.subjects
+          .map(function (subject) {
+            const count = Query.worksOfSubject(st.works, subject.id).length;
+            return (
+              '<a href="acervo.html?assunto=' + encodeURIComponent(subject.slug) + '" class="surface-card group flex items-center gap-3 rounded-xl border p-4 transition hover:shadow-theme-md">' +
+              '<span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg" style="background-color:' + esc(subject.color) + '1f;color:' + esc(subject.color) + '">' +
+              icon(subject.icon, { size: 20 }) + '</span><div class="min-w-0">' +
+              '<p class="truncate text-sm font-semibold text-heading group-hover:text-brand-600 dark:group-hover:text-brand-400">' + esc(subject.name) + '</p>' +
+              '<p class="text-xs text-muted">' + esc(t('common.worksCount', { count: count })) + '</p></div></a>'
+            );
+          })
+          .join('') +
+        '</div></section>';
+
+      // ---- Horário e unidades ----
+      const branches =
+        '<section class="border-t border-themed bg-gray-50 py-14 dark:bg-gray-900/40">' +
+        '<div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8"><div class="mb-6">' +
+        '<h2 class="text-xl font-bold text-heading sm:text-title-sm">' + esc(t('home.hours')) + '</h2>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(t('home.hoursDesc')) + '</p></div>' +
+        '<div class="grid gap-5 md:grid-cols-3">' +
+        st.branches
+          .map(
+            (branch) =>
+              '<article class="surface-card overflow-hidden rounded-2xl border">' +
+              '<img src="' + esc(Data.lbImage(branch.coverSeed, 640, 320)) + '" alt="" loading="lazy" class="h-36 w-full object-cover"/>' +
+              '<div class="p-5"><h3 class="text-base font-semibold text-heading">' + esc(branch.name) + '</h3>' +
+              '<p class="mt-1 flex items-start gap-1.5 text-sm text-muted">' + icon('map-pin', { size: 15, className: 'mt-0.5' }) + esc(branch.address) + '</p>' +
+              '<dl class="mt-4 space-y-2 border-t border-themed pt-3 text-sm">' +
+              '<div class="flex items-center justify-between gap-3"><dt class="text-muted">' + esc(t('home.weekdays')) + '</dt>' +
+              '<dd class="font-medium text-heading">' + esc(branch.weekdays) + '</dd></div>' +
+              '<div class="flex items-center justify-between gap-3"><dt class="text-muted">' + esc(t('home.saturday')) + '</dt>' +
+              '<dd class="font-medium text-heading">' + esc(branch.saturday) + '</dd></div>' +
+              '<div class="flex items-center justify-between gap-3"><dt class="text-muted">' + icon('phone', { size: 14, className: 'inline' }) + '</dt>' +
+              '<dd class="font-medium text-heading">' + esc(branch.phone) + '</dd></div>' +
+              '</dl></div></article>'
+          )
+          .join('') +
+        '</div></div></section>';
+
+      document.getElementById('page').innerHTML =
+        '<div>' + hero + newArrivals + mostBorrowed + subjects + branches + '</div>';
+    };
+
+    // GOTCHA: `#page` sobrevive ao re-render. `bindOnce` garante um handler só
+    // — religar aqui a cada render faria o submit disparar duas vezes.
+    Bind.once('home', function () {
+      document.addEventListener('input', function (e) {
+        if (e.target.id === 'hero-term') term = e.target.value;
+      });
+      document.addEventListener('submit', function (e) {
+        if (e.target.id !== 'hero-search') return;
+        e.preventDefault();
+        const q = term.trim();
+        location.href = q ? 'acervo.html?q=' + encodeURIComponent(q) : 'acervo.html';
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

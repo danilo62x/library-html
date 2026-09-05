@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="public">
+  <div id="page"></div>
+
+  <script>
+    // Minha estante: empréstimos ativos com prazo e atraso, reservas na fila
+    // com posição, histórico e as multas em aberto com a memória do cálculo.
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      const now = UI.now();
+      UI.setTitle(t('shelf.title'));
+
+      const me = Query.readerById(st.readers, LB.VISITOR_READER_ID);
+      const term = me ? st.rules.term[me.profile] : st.rules.term.aluno;
+
+      const myLoans = Query.loansOfReader(st.loans, LB.VISITOR_READER_ID);
+      const active = myLoans.filter((l) => l.returnedAt === null);
+      const history = myLoans.filter((l) => l.returnedAt !== null).slice(0, 8);
+
+      const myHolds = Query.holdsOfReader(st.holds, LB.VISITOR_READER_ID);
+      const openHolds = myHolds.filter((h) => h.status === 'fila' || h.status === 'disponivel');
+
+      const myFines = st.fines
+        .filter((f) => f.status === 'aberta' && myLoans.some((l) => l.id === f.loanId))
+        .map((fine) => ({
+          fine: fine,
+          breakdown: Query.fineFor(st.loans, st.copies, st.works, st.readers, st.rules, fine.loanId, now),
+          loan: myLoans.find((l) => l.id === fine.loanId),
+        }));
+
+      const debt = Query.readerDebt(
+        st.loans, st.copies, st.works, st.readers, st.fines, st.rules, LB.VISITOR_READER_ID, now
+      );
+
+      const sectionTitle = (iconName, label, count) =>
+        '<h2 class="mb-4 flex items-center gap-2 text-base font-semibold text-heading">' +
+        icon(iconName, { size: 18, className: 'text-brand-500' }) + esc(label) +
+        (count != null ? '<span class="text-sm font-normal text-muted">(' + count + ')</span>' : '') +
+        '</h2>';
+
+      // ---- Empréstimos ativos ----
+      const loansSection =
+        '<section>' + sectionTitle('book', t('shelf.activeLoans'), active.length) +
+        (active.length
+          ? '<div class="space-y-3">' +
+            active
+              .map(function (loan) {
+                const copy = Query.copyById(st.copies, loan.copyId);
+                const work = copy ? Query.workById(st.works, copy.workId) : undefined;
+                if (!copy || !work) return '';
+                // A renovação é checada aqui: a recusa por fila aparece na linha.
+                const check = Query.canRenew(st.loans, st.holds, st.copies, st.readers, st.rules, loan.id, now);
+
+                const extra = !check.ok && check.reason === 'fila'
+                  ? '<p class="flex items-center gap-1.5 text-xs text-warning-600 dark:text-warning-500">' +
+                    icon('alert-circle', { size: 13 }) + esc(t('circulation.renewRefusedQueue', { count: check.waiting || 0 })) + '</p>'
+                  : !check.ok && check.reason === 'limite'
+                    ? '<p class="text-xs text-muted">' + esc(t('circulation.renewRefusedLimit', { used: check.used, max: check.max })) + '</p>'
+                    : loan.renewals > 0
+                      ? '<p class="text-xs text-muted">' + esc(t('common.renewalsCount', { count: loan.renewals })) + '</p>'
+                      : '';
+
+                const actions =
+                  '<button type="button" data-renew="' + loan.id + '"' + (check.ok ? '' : ' disabled') +
+                  ' class="flex h-9 items-center gap-1.5 rounded-lg border border-themed px-3 text-sm font-medium text-body transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-gray-800">' +
+                  icon('undo', { size: 15 }) + esc(t('shelf.renew')) + '</button>';
+
+                return UI.loanRow({ loan: loan, copy: copy, work: work, now: now, extra: extra, actions: actions });
+              })
+              .join('') +
+            '</div>'
+          : UI.emptyState({
+              icon: 'book',
+              title: t('shelf.activeEmpty'),
+              description: t('shelf.activeEmptyDesc'),
+              action:
+                '<a href="acervo.html" class="rounded-lg bg-brand-500 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+                esc(t('nav.catalog')) + '</a>',
+            })) +
+        '</section>';
+
+      // ---- Reservas ----
+      const holdsSection =
+        '<section>' + sectionTitle('bookmark', t('shelf.myHolds'), openHolds.length) +
+        (openHolds.length
+          ? '<div class="space-y-3">' +
+            openHolds
+              .map(function (hold) {
+                const work = Query.workById(st.works, hold.workId);
+                if (!work) return '';
+                const position = Query.positionOf(st.holds, hold.workId, LB.VISITOR_READER_ID);
+                const left = Query.holdDaysLeft(hold, now);
+                const line =
+                  hold.status === 'disponivel' && hold.expiresAt
+                    ? t('shelf.readyUntil', { date: UI.fmtDate(hold.expiresAt) }) + ' · ' + t('shelf.expiresIn', { count: left })
+                    : t('shelf.position', { count: position });
+
+                return (
+                  '<div class="surface-card flex items-center gap-4 rounded-xl border p-4">' +
+                  '<img src="' + esc(Data.lbImage(work.coverSeed, 80, 120)) + '" alt="" width="40" height="60" loading="lazy" class="h-15 w-10 shrink-0 rounded object-cover"/>' +
+                  '<div class="min-w-0 flex-1">' +
+                  '<a href="obra.html?slug=' + encodeURIComponent(work.slug) + '" class="block truncate text-sm font-semibold text-heading hover:text-brand-600 dark:hover:text-brand-400">' +
+                  esc(work.title) + '</a>' +
+                  '<p class="mt-0.5 text-xs text-muted">' + esc(line) + '</p></div>' +
+                  UI.statusPill('hold', hold.status, 'sm') +
+                  '<button type="button" data-cancel-hold="' + hold.id + '" class="flex h-9 items-center rounded-lg border border-themed px-3 text-sm font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+                  esc(t('shelf.cancelHold')) + '</button></div>'
+                );
+              })
+              .join('') +
+            '</div>'
+          : '<p class="surface-card rounded-xl border px-4 py-8 text-center text-sm text-muted">' + esc(t('shelf.holdsEmpty')) + '</p>') +
+        '</section>';
+
+      // ---- Histórico ----
+      const historySection =
+        '<section>' + sectionTitle('clock', t('shelf.history')) +
+        (history.length
+          ? '<div class="space-y-3">' +
+            history
+              .map(function (loan) {
+                const copy = Query.copyById(st.copies, loan.copyId);
+                const work = copy ? Query.workById(st.works, copy.workId) : undefined;
+                if (!copy || !work) return '';
+                return UI.loanRow({ loan: loan, copy: copy, work: work, now: now });
+              })
+              .join('') +
+            '</div>'
+          : '<p class="surface-card rounded-xl border px-4 py-8 text-center text-sm text-muted">' + esc(t('shelf.historyEmpty')) + '</p>') +
+        '</section>';
+
+      // ---- Multas ----
+      const finesAside =
+        '<aside class="space-y-4"><div class="surface-card rounded-2xl border p-5">' +
+        '<h2 class="flex items-center gap-2 text-base font-semibold text-heading">' +
+        icon('banknote', { size: 18, className: 'text-error-500' }) + esc(t('shelf.openFines')) + '</h2>' +
+        '<div class="mt-3 flex items-baseline justify-between gap-3 rounded-xl bg-gray-50 px-4 py-3 dark:bg-gray-900/50">' +
+        '<span class="text-sm text-muted">' + esc(t('shelf.debt')) + '</span>' +
+        '<span class="text-xl font-bold tabular-nums ' + (debt > 0 ? 'text-error-600 dark:text-error-500' : 'text-success-600') + '">' +
+        esc(UI.fmtCurrency(debt)) + '</span></div>' +
+        (myFines.length
+          ? '<div class="mt-4 space-y-4">' +
+            myFines
+              .map(function (row) {
+                const copy = Query.copyById(st.copies, row.loan.copyId);
+                const work = copy ? Query.workById(st.works, copy.workId) : undefined;
+                return (
+                  '<div class="rounded-xl border border-themed p-4">' +
+                  '<p class="truncate text-sm font-semibold text-heading">' + esc(work ? work.title : '—') + '</p>' +
+                  '<p class="mb-3 mt-0.5 text-xs text-muted">' + esc(t('due.dueAt') + ' ' + UI.fmtDate(row.loan.dueAt)) + '</p>' +
+                  UI.fineMemo(row.breakdown, { growing: row.loan.returnedAt === null, compact: true }) +
+                  '</div>'
+                );
+              })
+              .join('') +
+            '</div>'
+          : '<p class="mt-4 text-center text-sm text-muted">' + esc(t('shelf.finesEmpty')) + '</p>') +
+        '</div>' +
+        '<a href="como-funciona.html" class="surface-card flex items-center gap-3 rounded-2xl border p-4 transition hover:shadow-theme-md">' +
+        '<span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-500 dark:bg-brand-500/15">' +
+        icon('help', { size: 20 }) + '</span><div class="min-w-0">' +
+        '<p class="text-sm font-semibold text-heading">' + esc(t('how.title')) + '</p>' +
+        '<p class="truncate text-xs text-muted">' + esc(t('how.subtitle')) + '</p></div></a>' +
+        '</aside>';
+
+      document.getElementById('page').innerHTML =
+        '<div class="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">' +
+        '<header class="mb-8">' +
+        '<h1 class="text-2xl font-bold text-heading sm:text-title-sm">' + esc(t('shelf.title')) + '</h1>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(t('shelf.subtitle')) + '</p>' +
+        (me
+          ? '<div class="surface-card mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border p-4">' +
+            UI.statusPill('profile', me.profile) +
+            '<p class="text-sm text-body">' +
+            esc(t('shelf.profileRule', {
+              profile: t('profile.' + me.profile),
+              days: term.days,
+              items: term.maxItems,
+              renewals: term.maxRenewals,
+            })) + '</p></div>'
+          : '') +
+        '</header>' +
+        '<div class="grid gap-8 lg:grid-cols-[1fr_340px]">' +
+        '<div class="min-w-0 space-y-10">' + loansSection + holdsSection + historySection + '</div>' +
+        finesAside +
+        '</div></div>';
+    };
+
+    // GOTCHA: um handler só, ligado no carregamento — nunca dentro do render.
+    Bind.once('shelf', function () {
+      document.addEventListener('click', function (e) {
+        const renewBtn = e.target.closest('[data-renew]');
+        if (renewBtn) {
+          const result = LB.renew(Number(renewBtn.getAttribute('data-renew')), UI.now());
+          if (result.ok && result.dueAt) {
+            UI.notifySuccess(UI.t('shelf.renewed', { date: UI.fmtDate(result.dueAt) }));
+          } else if (result.reason === 'fila') {
+            UI.notifyError(UI.t('circulation.renewRefusedQueue', { count: result.waiting || 0 }));
+          } else if (result.reason === 'limite') {
+            UI.notifyError(UI.t('circulation.renewRefusedLimit', { used: result.used, max: result.max }));
+          } else {
+            UI.notifyError(UI.t('circulation.renewRefusedLate', { days: result.lateDays || 0 }));
+          }
+          return;
+        }
+
+        const cancelBtn = e.target.closest('[data-cancel-hold]');
+        if (cancelBtn) {
+          LB.cancelHold(Number(cancelBtn.getAttribute('data-cancel-hold')));
+          UI.notifySuccess(UI.t('shelf.cancelDone'));
+        }
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

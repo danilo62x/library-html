@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.49.1/dist/apexcharts.min.js"></script>
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="app">
+  <div id="page"></div>
+
+  <script>
+    // Visão geral: KPIs do balcão, circulação por dia, obras mais emprestadas
+    // e os atrasos críticos.
+    const DAYS = 14;
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      // O "agora" da página inteira: um valor só, passado para todas as derivações.
+      const now = UI.now();
+      UI.setTitle(t('dashboard.title'));
+
+      const kpis = Query.dashboardKpis(st.loans, st.copies, st.works, st.readers, st.fines, st.holds, st.rules, now);
+      const series = Query.circulationByDay(st.loans, DAYS, now);
+      const top = Query.mostBorrowed(st.works, st.loans, st.copies, 5);
+      const critical = Query.overdueLoans(st.loans, now).slice(0, 6);
+      const usage = Query.collectionUsage(st.copies, st.loans);
+
+      const kpiGrid =
+        '<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">' +
+        UI.kpiCard({
+          label: t('dashboard.loansToday'), value: UI.fmtNumber(kpis.loansToday), icon: 'book-open', accent: 'brand',
+          footer: t('dashboard.activeLoans') + ': ' + UI.fmtNumber(kpis.activeLoans),
+        }) +
+        UI.kpiCard({
+          label: t('dashboard.returnsToday'), value: UI.fmtNumber(kpis.returnsToday), icon: 'undo', accent: 'success',
+          footer: t('dashboard.readyHolds') + ': ' + UI.fmtNumber(kpis.readyHolds),
+        }) +
+        UI.kpiCard({
+          label: t('dashboard.overdue'), value: UI.fmtNumber(kpis.overdue), icon: 'alert-circle', accent: 'error',
+          footer: t('dashboard.usage') + ': ' + UI.fmtPercent(usage),
+        }) +
+        UI.kpiCard({
+          label: t('dashboard.openFines'), value: UI.fmtCurrency(kpis.openFines), icon: 'banknote', accent: 'warning',
+          footer: t('fines.memoDesc'),
+        }) +
+        '</div>';
+
+      const chartSection =
+        '<section class="surface-card min-w-0 rounded-2xl border p-5 xl:col-span-2"><div class="mb-4">' +
+        '<h2 class="text-base font-semibold text-heading">' + esc(t('dashboard.circulation')) + '</h2>' +
+        '<p class="mt-0.5 text-sm text-muted">' + esc(t('dashboard.circulationDesc')) + '</p></div>' +
+        '<div class="min-w-0 overflow-hidden"><div id="circulation-chart"></div></div></section>';
+
+      const topSection =
+        '<section class="surface-card min-w-0 rounded-2xl border p-5">' +
+        '<h2 class="mb-4 text-base font-semibold text-heading">' + esc(t('dashboard.topWorks')) + '</h2>' +
+        '<ul class="space-y-3">' +
+        top
+          .map(
+            (row, i) =>
+              '<li class="flex items-center gap-3">' +
+              '<span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-xs font-bold text-brand-700 dark:bg-brand-500/15 dark:text-brand-400">' + (i + 1) + '</span>' +
+              '<div class="min-w-0 flex-1">' +
+              '<a href="app-obra.html?id=' + row.work.id + '" class="block truncate text-sm font-medium text-heading hover:text-brand-600 dark:hover:text-brand-400">' +
+              esc(row.work.title) + '</a>' +
+              '<p class="truncate text-xs text-muted">' + esc(row.work.authors.join(', ')) + '</p></div>' +
+              '<span class="shrink-0 text-sm font-semibold tabular-nums text-heading">' + esc(UI.fmtNumber(row.count)) + '</span></li>'
+          )
+          .join('') +
+        '</ul></section>';
+
+      const criticalSection =
+        '<section class="surface-card mt-6 rounded-2xl border">' +
+        '<div class="flex flex-wrap items-end justify-between gap-3 border-b border-themed p-5"><div>' +
+        '<h2 class="text-base font-semibold text-heading">' + esc(t('dashboard.criticalOverdue')) + '</h2>' +
+        '<p class="mt-0.5 text-sm text-muted">' + esc(t('dashboard.criticalDesc')) + '</p></div>' +
+        '<a href="app-multas.html" class="inline-flex items-center gap-1.5 text-sm font-medium text-brand-600 hover:text-brand-700 dark:text-brand-400">' +
+        esc(t('appNav.fines')) + icon('arrow-right', { size: 16 }) + '</a></div>' +
+        (critical.length
+          ? '<ul class="divide-y divide-themed">' +
+            critical
+              .map(function (loan) {
+                const copy = Query.copyById(st.copies, loan.copyId);
+                const work = copy ? Query.workById(st.works, copy.workId) : undefined;
+                const reader = Query.readerById(st.readers, loan.readerId);
+                if (!copy || !work || !reader) return '';
+                return (
+                  '<li class="flex flex-wrap items-center gap-3 p-4 sm:px-5">' +
+                  UI.avatar(reader.avatar, reader.name, 'sm') +
+                  '<div class="min-w-0 flex-1">' +
+                  '<p class="truncate text-sm font-medium text-heading">' + esc(work.title) + '</p>' +
+                  '<p class="truncate text-xs text-muted">' + esc(reader.name) + ' · <span class="font-mono">' + esc(copy.tombo) + '</span> · ' +
+                  esc(t('due.dueAt') + ' ' + UI.fmtDate(loan.dueAt)) + '</p></div>' +
+                  '<span class="text-sm font-semibold tabular-nums text-error-600 dark:text-error-500">' +
+                  esc(t('due.late', { count: Query.lateDaysOf(loan, now) })) + '</span>' +
+                  UI.dueBadge(loan, now, 'sm') + '</li>'
+                );
+              })
+              .join('') +
+            '</ul>'
+          : UI.emptyState({ icon: 'check-circle', title: t('dashboard.noOverdue') })) +
+        '</section>';
+
+      document.getElementById('page').innerHTML =
+        '<div>' +
+        UI.pageHeader({
+          title: t('dashboard.title'),
+          subtitle: t('dashboard.subtitle'),
+          action:
+            '<a href="app-circulacao.html" class="inline-flex h-11 items-center gap-2 rounded-lg bg-brand-500 px-5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+            icon('barcode', { size: 17 }) + esc(t('dashboard.goCirculation')) + '</a>',
+        }) +
+        kpiGrid +
+        '<div class="mt-6 grid gap-6 xl:grid-cols-3">' + chartSection + topSection + '</div>' +
+        criticalSection +
+        '</div>';
+
+      UI.chart(document.getElementById('circulation-chart'), {
+        type: 'area',
+        height: 300,
+        series: [
+          { name: t('dashboard.loansSeries'), data: series.map((p) => p.loans) },
+          { name: t('dashboard.returnsSeries'), data: series.map((p) => p.returns) },
+        ],
+        options: {
+          chart: { stacked: false },
+          xaxis: { categories: series.map((p) => UI.fmtDayMonth(p.date)), axisBorder: { show: false } },
+          yaxis: { labels: { formatter: (v) => String(Math.round(v)) } },
+          colors: ['#7a5af8', '#12b76a'],
+          stroke: { curve: 'smooth', width: 2 },
+          fill: { type: 'gradient', gradient: { opacityFrom: 0.3, opacityTo: 0 } },
+          legend: { position: 'top', horizontalAlign: 'right' },
+        },
+      });
+    };
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

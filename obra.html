@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="public">
+  <div id="page"></div>
+
+  <script>
+    // Obra: ficha, sinopse, assuntos, LISTA DE EXEMPLARES com tombo e situação,
+    // botão de reserva, fila e obras relacionadas. A rota `/obra/:slug` do
+    // React vira `obra.html?slug=`.
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      const now = UI.now();
+      const slug = UI.param('slug');
+      const work = Query.workBySlug(st.works, slug);
+
+      if (!work) {
+        UI.setTitle(t('work.notFound'));
+        document.getElementById('page').innerHTML =
+          '<div class="mx-auto max-w-3xl px-4 py-20">' +
+          UI.emptyState({
+            icon: 'book',
+            title: t('work.notFound'),
+            description: t('work.notFoundDesc'),
+            action:
+              '<a href="acervo.html" class="rounded-lg bg-brand-500 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+              esc(t('work.backToCatalog')) + '</a>',
+          }) +
+          '</div>';
+        return;
+      }
+
+      UI.setTitle(work.title);
+
+      // Disponibilidade derivada dos exemplares — nunca um campo da obra.
+      const info = Query.availabilityOf(st.copies, st.loans, work.id);
+      const workCopies = Query.copiesOfWork(st.copies, work.id);
+      const workHolds = st.holds.filter((h) => h.workId === work.id);
+      const related = Query.relatedWorks(st.works, work, 6);
+      const waiting = Query.waitingCount(st.holds, work.id);
+      const myPosition = Query.positionOf(st.holds, work.id, LB.VISITOR_READER_ID);
+      const alreadyIn = workHolds.some(
+        (h) => h.readerId === LB.VISITOR_READER_ID && (h.status === 'fila' || h.status === 'disponivel')
+      );
+      const queue = Query.holdQueue(st.holds, work.id);
+
+      const facts = [
+        { label: t('work.isbn'), value: work.isbn },
+        { label: t('work.publisher'), value: work.publisher },
+        { label: t('work.year'), value: String(work.year) },
+        { label: t('work.edition'), value: work.edition },
+        { label: t('work.language'), value: work.language },
+        { label: t('work.pages'), value: UI.fmtNumber(work.pages) },
+      ];
+
+      const aside =
+        '<div><div class="surface-card rounded-2xl border p-4">' +
+        UI.workCover(work, 'lg') +
+        '<div class="mt-4">' + UI.availabilityPill(info, { detailed: true }) +
+        '<p class="mt-2 text-xs text-muted">' + esc(t('availability.derived')) + '</p></div>' +
+        (info.available > 0
+          ? '<p class="mt-4 flex items-center gap-2 rounded-lg bg-success-50 px-3 py-2 text-sm font-medium text-success-700 dark:bg-success-500/10 dark:text-success-500">' +
+            icon('check-circle', { size: 16 }) + esc(t('work.available')) + '</p>'
+          : '<p class="mt-4 flex items-center gap-2 rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">' +
+            icon('clock', { size: 16 }) + esc(t('work.unavailable')) + '</p>') +
+        (waiting > 0 ? '<p class="mt-2 text-xs text-muted">' + esc(t('work.waiting', { count: waiting })) + '</p>' : '') +
+        '<button type="button" data-reserve="' + work.id + '"' + (alreadyIn ? ' disabled' : '') +
+        ' class="focus-ring mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand-500 text-sm font-medium text-white transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-60">' +
+        icon('bookmark', { size: 16 }) + esc(alreadyIn ? t('work.reserved') : t('work.reserve')) + '</button>' +
+        (alreadyIn && myPosition > 0
+          ? '<p class="mt-2 text-center text-xs text-brand-600 dark:text-brand-400">' + esc(t('shelf.position', { count: myPosition })) + '</p>'
+          : '') +
+        '<dl class="mt-5 space-y-2 border-t border-themed pt-4 text-sm">' +
+        '<div class="flex items-baseline justify-between gap-3">' +
+        '<dt class="text-muted">' + esc(t('work.replacementValue')) + '</dt>' +
+        '<dd class="font-medium text-heading">' + esc(UI.fmtCurrency(work.replacementValue)) + '</dd></div>' +
+        '<p class="text-xs text-muted">' + esc(t('work.replacementHint')) + '</p></dl>' +
+        '</div></div>';
+
+      const main =
+        '<div class="min-w-0">' +
+        '<h1 class="text-2xl font-bold text-heading sm:text-title-sm">' + esc(work.title) + '</h1>' +
+        '<p class="mt-1 text-base text-muted">' + esc(work.subtitle) + '</p>' +
+        '<p class="mt-3 text-sm font-medium text-body">' + esc(work.authors.join(' · ')) + '</p>' +
+        '<div class="mt-4 flex flex-wrap gap-2">' +
+        work.subjectIds
+          .map(function (id) {
+            const subject = Query.subjectById(st.subjects, id);
+            if (!subject) return '';
+            return (
+              '<a href="acervo.html?assunto=' + encodeURIComponent(subject.slug) +
+              '" class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition hover:opacity-80" style="background-color:' +
+              esc(subject.color) + '1f;color:' + esc(subject.color) + '">' +
+              icon(subject.icon, { size: 13 }) + esc(subject.name) + '</a>'
+            );
+          })
+          .join('') +
+        '</div>' +
+        '<section class="mt-8"><h2 class="text-base font-semibold text-heading">' + esc(t('work.synopsis')) + '</h2>' +
+        '<p class="mt-2 text-sm leading-relaxed text-body">' + esc(work.synopsis) + '</p></section>' +
+        '<dl class="mt-8 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-themed pt-6 sm:grid-cols-3">' +
+        facts
+          .map(
+            (f) =>
+              '<div><dt class="text-xs uppercase tracking-wide text-muted">' + esc(f.label) + '</dt>' +
+              '<dd class="mt-1 text-sm font-medium text-heading">' + esc(f.value) + '</dd></div>'
+          )
+          .join('') +
+        '</dl>' +
+        '<section class="mt-10"><h2 class="text-base font-semibold text-heading">' + esc(t('work.copies')) + '</h2>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(t('work.copiesDesc')) + '</p>' +
+        '<div class="mt-4 space-y-2">' +
+        workCopies.map((copy) => UI.copyRow(copy, st.loans)).join('') +
+        '</div></section>' +
+        (queue.length
+          ? '<section class="mt-10"><h2 class="text-base font-semibold text-heading">' + esc(t('holds.title')) + '</h2>' +
+            '<p class="mt-1 text-sm text-muted">' + esc(t('how.holdDesc', { days: st.rules.holdValidDays })) + '</p>' +
+            '<div class="surface-card mt-4 rounded-xl border px-4">' +
+            UI.holdQueue(workHolds, st.readers, now) + '</div></section>'
+          : '') +
+        '</div>';
+
+      document.getElementById('page').innerHTML =
+        '<div class="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">' +
+        UI.breadcrumb([
+          { label: t('nav.home'), href: 'index.html' },
+          { label: t('nav.catalog'), href: 'acervo.html' },
+          { label: work.title },
+        ]) +
+        '<div class="mt-6 grid gap-8 lg:grid-cols-[300px_1fr]">' + aside + main + '</div>' +
+        (related.length
+          ? '<section class="mt-14 border-t border-themed pt-10">' +
+            '<h2 class="mb-5 text-xl font-bold text-heading">' + esc(t('work.related')) + '</h2>' +
+            '<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">' +
+            related.map((w) => UI.workCard(w, st.copies, st.loans, st.subjects)).join('') +
+            '</div></section>'
+          : '') +
+        '<p class="mt-10 text-xs text-muted">' + esc(t('work.acquiredAt') + ' ' + UI.fmtDate(work.addedAt)) + '</p>' +
+        '</div>';
+    };
+
+    // GOTCHA: um handler só. `#page` sobrevive ao re-render.
+    Bind.once('work', function () {
+      document.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-reserve]');
+        if (!btn) return;
+        const workId = Number(btn.getAttribute('data-reserve'));
+        const hold = LB.createHold(workId, LB.VISITOR_READER_ID, UI.now());
+        if (!hold) {
+          UI.notifyWarning(UI.t('work.reserved'));
+          return;
+        }
+        UI.notifySuccess(hold.status === 'disponivel' ? UI.t('work.reserveReady') : UI.t('work.reserveDone'));
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

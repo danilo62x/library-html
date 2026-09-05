@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="app">
+  <div id="page"></div>
+
+  <script>
+    // Leitores: CRUD com perfil, situação (ativo/suspenso), itens em mãos e
+    // débito — o débito é a soma das multas em aberto, recalculada agora.
+    const PAGE_SIZE = 12;
+    const PROFILES = ['aluno', 'professor', 'comunidade'];
+    const FORM_ID = 'reader-modal';
+    const DRAWER_ID = 'reader-drawer';
+
+    let term = '';
+    let profile = '';
+    let onlySuspended = false;
+    let page = 1;
+    let editing = null;
+
+    function openForm(reader) {
+      const t = UI.t, esc = UI.esc;
+      const st = LB.get();
+      editing = reader || null;
+      const v = {
+        name: reader ? reader.name : '',
+        email: reader ? reader.email : '',
+        document: reader ? reader.document : '',
+        profile: reader ? reader.profile : 'comunidade',
+        registration: reader ? reader.registration : '',
+      };
+
+      const text = (name, label, type) =>
+        '<div class="space-y-1.5"><label class="block text-sm font-medium text-heading" for="r-' + name + '">' + esc(label) + '</label>' +
+        '<input id="r-' + name + '" name="' + name + '" type="' + (type || 'text') + '" value="' + esc(v[name]) +
+        '" class="focus-ring w-full rounded-lg border border-themed bg-transparent px-3.5 py-2.5 text-sm text-body"/></div>';
+
+      const body =
+        '<form id="reader-form" class="space-y-4"><div class="grid gap-4 sm:grid-cols-2">' +
+        text('name', t('readers.fields.name')) +
+        text('email', t('readers.fields.email'), 'email') +
+        text('document', t('readers.fields.document')) +
+        text('registration', t('readers.fields.registration')) +
+        '<div class="space-y-1.5"><label class="block text-sm font-medium text-heading" for="r-profile">' +
+        esc(t('readers.fields.profile')) + '</label>' +
+        '<select id="r-profile" name="profile" class="focus-ring w-full rounded-lg border border-themed bg-transparent px-3.5 py-2.5 text-sm text-body">' +
+        PROFILES.map(
+          (p) =>
+            '<option value="' + p + '"' + (p === v.profile ? ' selected' : '') + '>' +
+            esc(t('profile.' + p) + ' — ' + t('common.daysCount', { count: st.rules.term[p].days })) + '</option>'
+        ).join('') +
+        '</select><p class="text-xs text-muted">' + esc(t('how.termsDesc')) + '</p></div>' +
+        '</div>' +
+        '<div class="flex justify-end gap-2 border-t border-themed pt-4">' +
+        '<button type="button" data-modal-close="' + FORM_ID + '" class="h-10 rounded-lg border border-themed px-4 text-sm font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+        esc(t('common.cancel')) + '</button>' +
+        '<button type="submit" class="h-10 rounded-lg bg-brand-500 px-5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+        esc(t('common.save')) + '</button></div></form>';
+
+      UI.openModal(UI.modal(FORM_ID, { title: reader ? t('readers.edit') : t('readers.new'), size: 'lg', body: body }));
+    }
+
+    function openDetail(reader) {
+      const t = UI.t, esc = UI.esc;
+      const st = LB.get();
+      const now = UI.now();
+      const loans = Query.activeLoansOfReader(st.loans, reader.id);
+      const holds = Query.holdsOfReader(st.holds, reader.id).filter(
+        (h) => h.status === 'fila' || h.status === 'disponivel'
+      );
+      const debt = Query.readerDebt(st.loans, st.copies, st.works, st.readers, st.fines, st.rules, reader.id, now);
+
+      const body =
+        '<div class="space-y-6"><div class="flex items-center gap-3">' +
+        UI.avatar(reader.avatar, reader.name, 'lg') +
+        '<div class="min-w-0">' +
+        '<p class="truncate text-base font-semibold text-heading">' + esc(reader.name) + '</p>' +
+        '<p class="truncate text-sm text-muted">' + esc(reader.email) + '</p>' +
+        '<div class="mt-1.5 flex flex-wrap gap-2">' + UI.statusPill('profile', reader.profile, 'sm') +
+        '<span class="font-mono text-xs text-muted">' + esc(reader.registration) + '</span></div></div></div>' +
+        '<dl class="grid grid-cols-2 gap-4 rounded-xl border border-themed p-4 text-sm">' +
+        '<div><dt class="text-xs uppercase tracking-wide text-muted">' + esc(t('readers.colInHand')) + '</dt>' +
+        '<dd class="mt-1 font-medium text-heading">' +
+        esc(t('readers.inHandOf', { items: loans.length, max: st.rules.term[reader.profile].maxItems })) + '</dd></div>' +
+        '<div><dt class="text-xs uppercase tracking-wide text-muted">' + esc(t('readers.colDebt')) + '</dt>' +
+        '<dd class="mt-1 font-medium ' + (debt > 0 ? 'text-error-600 dark:text-error-500' : 'text-heading') + '">' +
+        esc(UI.fmtCurrency(debt)) + '</dd></div></dl>' +
+        '<section><h3 class="mb-3 text-sm font-semibold text-heading">' + esc(t('readers.loansOf')) + '</h3>' +
+        (loans.length
+          ? '<ul class="space-y-2">' +
+            loans
+              .map(function (loan) {
+                const copy = Query.copyById(st.copies, loan.copyId);
+                const work = copy ? Query.workById(st.works, copy.workId) : undefined;
+                return (
+                  '<li class="flex items-center gap-3 rounded-lg border border-themed px-3 py-2">' +
+                  '<div class="min-w-0 flex-1">' +
+                  '<p class="truncate text-sm font-medium text-heading">' + esc(work ? work.title : '—') + '</p>' +
+                  '<p class="truncate font-mono text-xs text-muted">' + esc(copy ? copy.tombo : '') + '</p></div>' +
+                  UI.dueBadge(loan, now, 'sm') + '</li>'
+                );
+              })
+              .join('') +
+            '</ul>'
+          : '<p class="text-sm text-muted">' + esc(t('circulation.noActiveLoans')) + '</p>') +
+        '</section>' +
+        '<section><h3 class="mb-3 text-sm font-semibold text-heading">' + esc(t('readers.holdsOf')) + '</h3>' +
+        (holds.length
+          ? '<ul class="space-y-2">' +
+            holds
+              .map(function (hold) {
+                const work = Query.workById(st.works, hold.workId);
+                return (
+                  '<li class="flex items-center gap-3 rounded-lg border border-themed px-3 py-2">' +
+                  '<div class="min-w-0 flex-1">' +
+                  '<p class="truncate text-sm font-medium text-heading">' + esc(work ? work.title : '—') + '</p>' +
+                  '<p class="truncate text-xs text-muted">' + esc(t('holds.createdAt') + ' ' + UI.fmtDate(hold.createdAt)) + '</p></div>' +
+                  UI.statusPill('hold', hold.status, 'sm') + '</li>'
+                );
+              })
+              .join('') +
+            '</ul>'
+          : '<p class="text-sm text-muted">' + esc(t('shelf.holdsEmpty')) + '</p>') +
+        '</section></div>';
+
+      UI.openModal(UI.drawer(DRAWER_ID, { title: t('readers.detailTitle'), subtitle: reader.name, body: body }));
+    }
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      const now = UI.now();
+      UI.setTitle(t('readers.title'));
+
+      const q = term.trim().toLowerCase();
+      const filtered = st.readers.filter(function (reader) {
+        if (profile && reader.profile !== profile) return false;
+        if (onlySuspended && reader.active) return false;
+        if (!q) return true;
+        return (
+          reader.name.toLowerCase().indexOf(q) !== -1 ||
+          reader.email.toLowerCase().indexOf(q) !== -1 ||
+          reader.registration.toLowerCase().indexOf(q) !== -1
+        );
+      });
+
+      const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+      if (page > totalPages) page = totalPages;
+      const rows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+      const table = rows.length
+        ? '<div class="overflow-x-auto"><table class="w-full min-w-[820px] text-sm"><thead>' +
+          '<tr class="border-b border-themed text-left text-xs uppercase tracking-wide text-muted">' +
+          ['readers.colName', 'readers.colProfile', 'readers.colRegistration', 'readers.colInHand', 'readers.colDebt', 'readers.colStatus']
+            .map((k) => '<th class="px-5 py-3 font-medium">' + esc(t(k)) + '</th>')
+            .join('') +
+          '<th class="px-5 py-3 text-right font-medium">' + esc(t('common.actions')) + '</th></tr></thead>' +
+          '<tbody class="divide-y divide-themed">' +
+          rows
+            .map(function (reader) {
+              const inHand = Query.activeLoansOfReader(st.loans, reader.id).length;
+              const max = st.rules.term[reader.profile].maxItems;
+              const debt = Query.readerDebt(st.loans, st.copies, st.works, st.readers, st.fines, st.rules, reader.id, now);
+              return (
+                '<tr class="hover:bg-gray-50 dark:hover:bg-gray-800/50">' +
+                '<td class="px-5 py-3">' +
+                '<button type="button" data-detail="' + reader.id + '" class="flex items-center gap-3 text-left">' +
+                UI.avatar(reader.avatar, reader.name, 'sm') +
+                '<span class="min-w-0"><span class="block truncate font-medium text-heading">' + esc(reader.name) + '</span>' +
+                '<span class="block truncate text-xs text-muted">' + esc(reader.email) + '</span></span></button></td>' +
+                '<td class="px-5 py-3">' + UI.statusPill('profile', reader.profile, 'sm') + '</td>' +
+                '<td class="px-5 py-3 font-mono text-xs text-body">' + esc(reader.registration) + '</td>' +
+                '<td class="px-5 py-3 tabular-nums text-body">' + esc(t('readers.inHandOf', { items: inHand, max: max })) + '</td>' +
+                '<td class="px-5 py-3 tabular-nums ' + (debt > 0 ? 'font-medium text-error-600 dark:text-error-500' : 'text-body') + '">' +
+                esc(UI.fmtCurrency(debt)) + '</td>' +
+                '<td class="px-5 py-3"><span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ' +
+                (reader.active
+                  ? 'bg-success-50 text-success-700 dark:bg-success-500/15 dark:text-success-500'
+                  : 'bg-error-50 text-error-600 dark:bg-error-500/15 dark:text-error-500') + '">' +
+                '<span class="h-1.5 w-1.5 rounded-full ' + (reader.active ? 'bg-success-500' : 'bg-error-500') + '"></span>' +
+                esc(reader.active ? t('readers.active') : t('readers.suspended')) + '</span></td>' +
+                '<td class="px-5 py-3"><div class="flex items-center justify-end gap-1">' +
+                '<button type="button" data-edit="' + reader.id + '" title="' + esc(t('common.edit')) +
+                '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-gray-100 hover:text-heading dark:hover:bg-gray-800">' +
+                icon('edit', { size: 16 }) + '</button>' +
+                '<button type="button" data-toggle-active="' + reader.id + '" title="' +
+                esc(reader.active ? t('readers.suspend') : t('readers.reactivate')) +
+                '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-gray-100 hover:text-heading dark:hover:bg-gray-800">' +
+                icon(reader.active ? 'ban' : 'user-check', { size: 16 }) + '</button>' +
+                '</div></td></tr>'
+              );
+            })
+            .join('') +
+          '</tbody></table></div>'
+        : UI.emptyState({ icon: 'users', title: t('common.noResults') });
+
+      document.getElementById('page').innerHTML =
+        '<div>' +
+        UI.pageHeader({
+          title: t('readers.title'),
+          subtitle: t('readers.subtitle'),
+          crumbs: [{ label: t('appNav.dashboard'), href: 'app.html' }, { label: t('readers.title') }],
+          action:
+            '<button type="button" data-new class="inline-flex h-11 items-center gap-2 rounded-lg bg-brand-500 px-5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+            icon('user-plus', { size: 17 }) + esc(t('readers.new')) + '</button>',
+        }) +
+        UI.filterBar({
+          searchId: 'r-term',
+          search: term,
+          searchPlaceholder: t('circulation.readerPlaceholder'),
+          controls:
+            UI.filterSelect({
+              id: 'r-profile-filter',
+              value: profile,
+              options: [{ value: '', label: t('readers.anyProfile') }].concat(
+                PROFILES.map((p) => ({ value: p, label: t('profile.' + p) }))
+              ),
+            }) +
+            UI.filterCheckbox({ id: 'r-suspended', label: t('readers.onlySuspended'), checked: onlySuspended }),
+        }) +
+        '<div class="surface-card overflow-hidden rounded-2xl border">' + table + '</div>' +
+        '<div class="mt-6">' + UI.pagination(page, totalPages) + '</div>' +
+        '</div>';
+    };
+
+    // GOTCHA: um handler só, ligado no carregamento — nunca dentro do render.
+    Bind.once('readers', function () {
+      document.addEventListener('input', function (e) {
+        if (e.target.id !== 'r-term') return;
+        term = e.target.value;
+        page = 1;
+        UI.queueRerender();
+      });
+
+      document.addEventListener('change', function (e) {
+        if (e.target.id === 'r-profile-filter') {
+          profile = e.target.value;
+          page = 1;
+          UI.rerender();
+        } else if (e.target.id === 'r-suspended') {
+          onlySuspended = e.target.checked;
+          page = 1;
+          UI.rerender();
+        }
+      });
+
+      document.addEventListener('click', function (e) {
+        if (e.target.closest('[data-new]')) {
+          openForm(null);
+          return;
+        }
+        const detailBtn = e.target.closest('[data-detail]');
+        if (detailBtn) {
+          openDetail(Query.readerById(LB.get().readers, Number(detailBtn.getAttribute('data-detail'))));
+          return;
+        }
+        const editBtn = e.target.closest('[data-edit]');
+        if (editBtn) {
+          openForm(Query.readerById(LB.get().readers, Number(editBtn.getAttribute('data-edit'))));
+          return;
+        }
+        const toggleBtn = e.target.closest('[data-toggle-active]');
+        if (toggleBtn) {
+          LB.toggleReaderActive(Number(toggleBtn.getAttribute('data-toggle-active')));
+          return;
+        }
+        const pageBtn = e.target.closest('[data-page]');
+        if (pageBtn) {
+          page = Number(pageBtn.getAttribute('data-page'));
+          UI.rerender();
+        }
+      });
+
+      document.addEventListener('submit', function (e) {
+        if (e.target.id !== 'reader-form') return;
+        e.preventDefault();
+        const f = e.target;
+        LB.saveReader({
+          id: editing ? editing.id : undefined,
+          name: f.elements.name.value,
+          email: f.elements.email.value,
+          document: f.elements.document.value,
+          registration: f.elements.registration.value,
+          profile: f.elements.profile.value,
+        });
+        UI.closeModal(FORM_ID);
+        UI.notifySuccess(UI.t('readers.saved'));
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

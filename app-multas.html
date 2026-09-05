@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="app">
+  <div id="page"></div>
+
+  <script>
+    // Multas: em aberto, pagas e isentas. O valor NUNCA vem gravado — cada
+    // linha é recalculada por `fineFor` na data da tela, com a memória.
+    const TAB_STATUS = ['aberta', 'paga', 'isenta'];
+    const TAB_LABELS = ['fines.tabOpen', 'fines.tabPaid', 'fines.tabWaived'];
+    const TAB_ICONS = ['banknote', 'check-circle', 'shield-check'];
+    const DRAWER_ID = 'fine-drawer';
+    const WAIVE_ID = 'waive-modal';
+
+    let tab = 0;
+    let waiveId = null;
+    let reason = '';
+
+    function openDetail(row) {
+      const t = UI.t, esc = UI.esc;
+      const body =
+        '<div class="space-y-5"><div class="flex items-center gap-3">' +
+        UI.avatar(row.reader.avatar, row.reader.name, 'md') +
+        '<div class="min-w-0">' +
+        '<p class="truncate text-sm font-semibold text-heading">' + esc(row.reader.name) + '</p>' +
+        '<p class="truncate text-xs text-muted"><span class="font-mono">' + esc(row.copy.tombo) + '</span> · ' +
+        esc(t('due.dueAt') + ' ' + UI.fmtDate(row.loan.dueAt)) + '</p></div>' +
+        UI.statusPill('fine', row.fine.status, 'sm') + '</div>' +
+        UI.fineMemo(row.breakdown, { growing: row.loan.returnedAt === null }) +
+        (row.fine.waivedReason
+          ? '<div class="rounded-xl border border-themed p-4">' +
+            '<p class="text-xs uppercase tracking-wide text-muted">' + esc(t('fines.waiveReason')) + '</p>' +
+            '<p class="mt-1 text-sm text-body">' + esc(row.fine.waivedReason) + '</p></div>'
+          : '') +
+        (row.fine.settledAt
+          ? '<p class="text-xs text-muted">' + esc(t('fineStatus.paga') + ' · ' + UI.fmtDate(row.fine.settledAt)) + '</p>'
+          : '') +
+        '</div>';
+
+      UI.openModal(UI.drawer(DRAWER_ID, { title: t('fines.memoTitle'), subtitle: row.work.title, body: body }));
+    }
+
+    function openWaive(fineId) {
+      const t = UI.t, esc = UI.esc;
+      waiveId = fineId;
+      reason = '';
+      const body =
+        '<div class="space-y-4"><div class="space-y-1.5">' +
+        '<label for="waive-reason" class="block text-sm font-medium text-heading">' + esc(t('fines.waiveReason')) + '</label>' +
+        '<textarea id="waive-reason" rows="3" class="focus-ring w-full rounded-lg border border-themed bg-transparent px-3.5 py-2.5 text-sm text-body"></textarea></div>' +
+        '<div class="flex justify-end gap-2 border-t border-themed pt-4">' +
+        '<button type="button" data-modal-close="' + WAIVE_ID + '" class="h-10 rounded-lg border border-themed px-4 text-sm font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+        esc(t('common.cancel')) + '</button>' +
+        '<button type="button" data-confirm-waive class="h-10 rounded-lg bg-brand-500 px-5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+        esc(t('common.confirm')) + '</button></div></div>';
+
+      UI.openModal(UI.modal(WAIVE_ID, { title: t('fines.waive'), subtitle: t('fines.waiveReasonHint'), body: body }));
+      UI.onModalClose(WAIVE_ID, function () {
+        waiveId = null;
+      });
+    }
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      // O valor da multa depende da data consultada: um "agora" para a tela toda.
+      const now = UI.now();
+      UI.setTitle(t('fines.title'));
+
+      const rows = Query.fineRows(st.fines, st.loans, st.copies, st.works, st.readers, st.rules, now);
+      const total = Query.openFineTotal(st.fines, st.loans, st.copies, st.works, st.readers, st.rules, now);
+
+      const table = function (status) {
+        const list = rows.filter((row) => row.fine.status === status);
+        if (!list.length) return UI.emptyState({ icon: 'banknote', title: t('fines.empty') });
+
+        return (
+          '<div class="overflow-x-auto"><table class="w-full min-w-[760px] text-sm"><thead>' +
+          '<tr class="border-b border-themed text-left text-xs uppercase tracking-wide text-muted">' +
+          ['fines.colReader', 'fines.colWork', 'due.dueAt', 'fines.colLate', 'fines.colAmount', 'fines.colStatus']
+            .map((k) => '<th class="py-3 pr-4 font-medium">' + esc(t(k)) + '</th>')
+            .join('') +
+          '<th class="py-3 text-right font-medium">' + esc(t('common.actions')) + '</th></tr></thead>' +
+          '<tbody class="divide-y divide-themed">' +
+          list
+            .slice(0, 40)
+            .map(function (row) {
+              return (
+                '<tr class="hover:bg-gray-50 dark:hover:bg-gray-800/50">' +
+                '<td class="py-3 pr-4">' +
+                '<button type="button" data-detail="' + row.fine.id + '" class="flex items-center gap-3 text-left">' +
+                UI.avatar(row.reader.avatar, row.reader.name, 'sm') +
+                '<span class="min-w-0"><span class="block truncate font-medium text-heading">' + esc(row.reader.name) + '</span>' +
+                '<span class="block truncate text-xs text-muted">' + esc(t('profile.' + row.reader.profile)) + '</span></span></button></td>' +
+                '<td class="py-3 pr-4">' +
+                '<span class="block max-w-xs truncate text-body">' + esc(row.work.title) + '</span>' +
+                '<span class="block font-mono text-[11px] text-muted">' + esc(row.copy.tombo) + '</span></td>' +
+                '<td class="py-3 pr-4 text-body">' + esc(UI.fmtDate(row.loan.dueAt)) + '</td>' +
+                '<td class="py-3 pr-4 tabular-nums text-body">' + esc(t('common.daysCount', { count: row.breakdown.lateDays })) + '</td>' +
+                '<td class="py-3 pr-4"><span class="font-semibold tabular-nums ' +
+                (row.breakdown.amount > 0 ? 'text-error-600 dark:text-error-500' : 'text-success-600') + '">' +
+                esc(UI.fmtCurrency(row.breakdown.amount)) + '</span>' +
+                (row.breakdown.capApplied
+                  ? '<span class="ml-1.5 rounded-full bg-warning-50 px-1.5 py-0.5 text-[10px] font-medium text-warning-700 dark:bg-warning-500/15 dark:text-warning-500">' +
+                    esc(t('fines.memo.cap')) + '</span>'
+                  : '') +
+                '</td>' +
+                '<td class="py-3 pr-4">' + UI.statusPill('fine', row.fine.status, 'sm') + '</td>' +
+                '<td class="py-3"><div class="flex items-center justify-end gap-1">' +
+                '<button type="button" data-detail="' + row.fine.id + '" title="' + esc(t('fines.memoTitle')) +
+                '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-gray-100 hover:text-heading dark:hover:bg-gray-800">' +
+                icon('calculator', { size: 16 }) + '</button>' +
+                (row.fine.status === 'aberta'
+                  ? '<button type="button" data-settle="' + row.fine.id + '" class="flex h-8 items-center gap-1.5 rounded-lg border border-themed px-2.5 text-xs font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+                    icon('check', { size: 14 }) + esc(t('fines.settle')) + '</button>' +
+                    '<button type="button" data-waive="' + row.fine.id + '" class="flex h-8 items-center rounded-lg border border-themed px-2.5 text-xs font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+                    esc(t('fines.waive')) + '</button>'
+                  : '<button type="button" data-reopen="' + row.fine.id + '" class="flex h-8 items-center rounded-lg border border-themed px-2.5 text-xs font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+                    esc(t('fines.reopen')) + '</button>') +
+                '</div></td></tr>'
+              );
+            })
+            .join('') +
+          '</tbody></table></div>'
+        );
+      };
+
+      document.getElementById('page').innerHTML =
+        '<div>' +
+        UI.pageHeader({
+          title: t('fines.title'),
+          subtitle: t('fines.subtitle'),
+          crumbs: [{ label: t('appNav.dashboard'), href: 'app.html' }, { label: t('fines.title') }],
+          action:
+            '<div class="rounded-xl border border-themed px-4 py-2 text-right">' +
+            '<p class="text-xs text-muted">' + esc(t('fines.total')) + '</p>' +
+            '<p class="text-lg font-bold tabular-nums text-error-600 dark:text-error-500">' + esc(UI.fmtCurrency(total)) + '</p></div>',
+        }) +
+        '<div class="surface-card rounded-2xl border p-5">' +
+        UI.tabs(
+          TAB_STATUS.map((status, i) => ({
+            label: t(TAB_LABELS[i]) + ' (' + rows.filter((r) => r.fine.status === status).length + ')',
+            icon: TAB_ICONS[i],
+          })),
+          tab
+        ) +
+        '<div class="pt-5 text-sm text-body" role="tabpanel">' + table(TAB_STATUS[tab]) + '</div></div>' +
+        '</div>';
+    };
+
+    // GOTCHA: um handler só, ligado no carregamento — nunca dentro do render.
+    Bind.once('fines', function () {
+      document.addEventListener('input', function (e) {
+        if (e.target.id === 'waive-reason') reason = e.target.value;
+      });
+
+      document.addEventListener('click', function (e) {
+        const tabBtn = e.target.closest('[data-tab]');
+        if (tabBtn) {
+          tab = Number(tabBtn.getAttribute('data-tab'));
+          UI.rerender();
+          return;
+        }
+
+        const detailBtn = e.target.closest('[data-detail]');
+        if (detailBtn) {
+          const st = LB.get();
+          const rows = Query.fineRows(st.fines, st.loans, st.copies, st.works, st.readers, st.rules, UI.now());
+          const row = rows.find((r) => r.fine.id === Number(detailBtn.getAttribute('data-detail')));
+          if (row) openDetail(row);
+          return;
+        }
+
+        const settleBtn = e.target.closest('[data-settle]');
+        if (settleBtn) {
+          LB.settleFine(Number(settleBtn.getAttribute('data-settle')), 'paga', UI.now());
+          UI.notifySuccess(UI.t('fines.settled'));
+          return;
+        }
+
+        const waiveBtn = e.target.closest('[data-waive]');
+        if (waiveBtn) {
+          openWaive(Number(waiveBtn.getAttribute('data-waive')));
+          return;
+        }
+
+        if (e.target.closest('[data-confirm-waive]')) {
+          if (waiveId === null) return;
+          LB.settleFine(waiveId, 'isenta', UI.now(), reason);
+          UI.closeModal(WAIVE_ID);
+          UI.notifySuccess(UI.t('fines.waived'));
+          return;
+        }
+
+        const reopenBtn = e.target.closest('[data-reopen]');
+        if (reopenBtn) {
+          LB.settleFine(Number(reopenBtn.getAttribute('data-reopen')), 'aberta', UI.now());
+          UI.notifySuccess(UI.t('fines.reopened'));
+        }
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

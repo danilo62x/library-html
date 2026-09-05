@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.49.1/dist/apexcharts.min.js"></script>
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="app">
+  <div id="page"></div>
+
+  <script>
+    // Relatórios: circulação por mês, por perfil e por assunto; atraso médio e
+    // acervo parado.
+    const PROFILES = ['aluno', 'professor', 'comunidade'];
+
+    window.renderPage = function () {
+      const t = UI.t, esc = UI.esc;
+      const st = LB.get();
+      const now = UI.now();
+      UI.setTitle(t('reports.title'));
+
+      const byMonth = Query.circulationByMonth(st.loans, 12, now);
+      const bySubject = Query.circulationBySubject(st.loans, st.copies, st.works, st.subjects);
+      const byProfile = Query.circulationByProfile(st.loans, st.readers);
+      const delay = Query.averageDelay(st.loans, now);
+      const idle = Query.idleWorks(st.works, st.loans, st.copies, 90, now, 10);
+
+      const returned = st.loans.filter((l) => l.returnedAt !== null);
+      const onTime = returned.filter((l) => Query.lateDaysOf(l, now) === 0).length;
+      const onTimeRate = returned.length ? onTime / returned.length : 0;
+
+      const kpis =
+        '<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">' +
+        UI.kpiCard({ label: t('reports.totalLoans'), value: UI.fmtNumber(st.loans.length), icon: 'book-open', accent: 'brand' }) +
+        UI.kpiCard({ label: t('reports.returnRate'), value: UI.fmtPercent(onTimeRate), icon: 'check-circle', accent: 'success' }) +
+        UI.kpiCard({
+          label: t('reports.averageDelay'),
+          value: t('common.daysCount', { count: delay }),
+          icon: 'clock',
+          accent: 'warning',
+          hint: t('reports.averageDelayDesc'),
+        }) +
+        UI.kpiCard({ label: t('home.stats.copies'), value: UI.fmtNumber(st.copies.length), icon: 'layers', accent: 'info' }) +
+        '</div>';
+
+      const idleTable = idle.length
+        ? '<div class="overflow-x-auto"><table class="w-full min-w-[640px] text-sm"><thead>' +
+          '<tr class="border-b border-themed text-left text-xs uppercase tracking-wide text-muted">' +
+          ['common.work', 'common.subject', 'reports.idleColLast', 'reports.idleColDays']
+            .map((k) => '<th class="px-5 py-3 font-medium">' + esc(t(k)) + '</th>')
+            .join('') +
+          '</tr></thead><tbody class="divide-y divide-themed">' +
+          idle
+            .map(function (row) {
+              const subject = st.subjects.find((s) => s.id === row.work.subjectIds[0]);
+              return (
+                '<tr class="hover:bg-gray-50 dark:hover:bg-gray-800/50">' +
+                '<td class="px-5 py-3">' +
+                '<a href="app-obra.html?id=' + row.work.id + '" class="block max-w-sm truncate font-medium text-heading hover:text-brand-600 dark:hover:text-brand-400">' +
+                esc(row.work.title) + '</a>' +
+                '<span class="block max-w-sm truncate text-xs text-muted">' + esc(row.work.authors.join(', ')) + '</span></td>' +
+                '<td class="px-5 py-3">' +
+                (subject
+                  ? '<span class="rounded-full px-2 py-0.5 text-[11px] font-medium" style="background-color:' +
+                    esc(subject.color) + '1f;color:' + esc(subject.color) + '">' + esc(subject.name) + '</span>'
+                  : '') +
+                '</td>' +
+                '<td class="px-5 py-3 text-body">' + esc(row.lastLoanAt ? UI.fmtDate(row.lastLoanAt) : t('common.never')) + '</td>' +
+                '<td class="px-5 py-3 font-medium tabular-nums text-warning-700 dark:text-warning-500">' +
+                esc(t('common.daysCount', { count: row.idleDays })) + '</td></tr>'
+              );
+            })
+            .join('') +
+          '</tbody></table></div>'
+        : UI.emptyState({ icon: 'check-circle', title: t('reports.idleEmpty') });
+
+      document.getElementById('page').innerHTML =
+        '<div>' +
+        UI.pageHeader({
+          title: t('reports.title'),
+          subtitle: t('reports.subtitle'),
+          crumbs: [{ label: t('appNav.dashboard'), href: 'app.html' }, { label: t('reports.title') }],
+        }) +
+        kpis +
+        '<div class="mt-6 grid gap-6 xl:grid-cols-2">' +
+        '<section class="surface-card min-w-0 rounded-2xl border p-5"><div class="mb-4">' +
+        '<h2 class="text-base font-semibold text-heading">' + esc(t('reports.byMonth')) + '</h2>' +
+        '<p class="mt-0.5 text-sm text-muted">' + esc(t('reports.byMonthDesc')) + '</p></div>' +
+        '<div class="min-w-0 overflow-hidden"><div id="month-chart"></div></div></section>' +
+        '<section class="surface-card min-w-0 rounded-2xl border p-5"><div class="mb-4">' +
+        '<h2 class="text-base font-semibold text-heading">' + esc(t('reports.byProfile')) + '</h2>' +
+        '<p class="mt-0.5 text-sm text-muted">' + esc(t('how.termsDesc')) + '</p></div>' +
+        '<div class="min-w-0 overflow-hidden"><div id="profile-chart"></div></div></section>' +
+        '</div>' +
+        '<section class="surface-card mt-6 min-w-0 rounded-2xl border p-5"><div class="mb-4">' +
+        '<h2 class="text-base font-semibold text-heading">' + esc(t('reports.bySubject')) + '</h2>' +
+        '<p class="mt-0.5 text-sm text-muted">' + esc(t('reports.bySubjectDesc')) + '</p></div>' +
+        '<div class="min-w-0 overflow-hidden"><div id="subject-chart"></div></div></section>' +
+        '<section class="surface-card mt-6 rounded-2xl border">' +
+        '<div class="border-b border-themed p-5">' +
+        '<h2 class="text-base font-semibold text-heading">' + esc(t('reports.idle')) + '</h2>' +
+        '<p class="mt-0.5 text-sm text-muted">' + esc(t('reports.idleDesc')) + '</p></div>' +
+        idleTable + '</section>' +
+        '</div>';
+
+      UI.chart(document.getElementById('month-chart'), {
+        type: 'bar',
+        height: 280,
+        series: [{ name: t('dashboard.loansSeries'), data: byMonth.map((p) => p.loans) }],
+        options: {
+          xaxis: { categories: byMonth.map((p) => UI.fmtMonth(p.label)) },
+          colors: ['#7a5af8'],
+          plotOptions: { bar: { borderRadius: 4, columnWidth: '55%' } },
+        },
+      });
+
+      UI.chart(document.getElementById('profile-chart'), {
+        type: 'donut',
+        height: 280,
+        series: PROFILES.map((p) => byProfile[p]),
+        options: {
+          labels: PROFILES.map((p) => t('profile.' + p)),
+          colors: ['#7a5af8', '#0ba5ec', '#98a2b3'],
+          legend: { position: 'bottom' },
+        },
+      });
+
+      UI.chart(document.getElementById('subject-chart'), {
+        type: 'bar',
+        height: 320,
+        series: [{ name: t('dashboard.loansSeries'), data: bySubject.map((row) => row.count) }],
+        options: {
+          xaxis: { categories: bySubject.map((row) => row.subject.name) },
+          colors: bySubject.map((row) => row.subject.color),
+          plotOptions: { bar: { horizontal: true, borderRadius: 4, distributed: true } },
+          legend: { show: false },
+        },
+      });
+    };
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

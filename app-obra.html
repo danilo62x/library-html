@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="app">
+  <div id="page"></div>
+
+  <script>
+    // Obra (bibliotecário): abas Ficha, Exemplares (com baixa) e Histórico de
+    // circulação. A rota `/app/obra/:id` do React vira `app-obra.html?id=`.
+    const STATES = ['acervo', 'manutencao', 'extraviado'];
+    const MODAL_ID = 'writeoff-modal';
+
+    let tab = 0;
+    let writeOff = null;
+    let nextState = 'manutencao';
+    let note = '';
+
+    function openWriteOff(copy) {
+      const t = UI.t, esc = UI.esc;
+      writeOff = copy;
+      nextState = copy.state === 'acervo' ? 'manutencao' : 'acervo';
+      note = copy.note || '';
+
+      const body =
+        '<div id="writeoff-body" class="space-y-4">' + writeOffBody() + '</div>';
+
+      UI.openModal(
+        UI.modal(MODAL_ID, {
+          title: t('workAdmin.writeOffTitle'),
+          subtitle: t('workAdmin.writeOffDesc', { tombo: copy.tombo }),
+          body: body,
+        })
+      );
+      UI.onModalClose(MODAL_ID, function () {
+        writeOff = null;
+        note = '';
+      });
+    }
+
+    function writeOffBody() {
+      const t = UI.t, esc = UI.esc;
+      return (
+        '<div class="space-y-2">' +
+        STATES.map(
+          (state) =>
+            '<label class="flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition ' +
+            (nextState === state ? 'border-brand-500 bg-brand-25 dark:bg-brand-500/10' : 'border-themed') + '">' +
+            '<input type="radio" name="state" data-state="' + state + '"' + (nextState === state ? ' checked' : '') +
+            ' class="h-4 w-4 accent-brand-500"/>' + UI.statusPill('copy', state, 'sm') + '</label>'
+        ).join('') +
+        '</div>' +
+        (nextState !== 'acervo'
+          ? '<div class="space-y-1.5"><label for="wo-note" class="block text-sm font-medium text-heading">' +
+            esc(t('workAdmin.noteLabel')) + '</label>' +
+            '<textarea id="wo-note" rows="2" class="focus-ring w-full rounded-lg border border-themed bg-transparent px-3.5 py-2.5 text-sm text-body">' +
+            esc(note) + '</textarea></div>'
+          : '') +
+        '<div class="flex justify-end gap-2 border-t border-themed pt-4">' +
+        '<button type="button" data-modal-close="' + MODAL_ID + '" class="h-10 rounded-lg border border-themed px-4 text-sm font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+        esc(t('common.cancel')) + '</button>' +
+        '<button type="button" data-confirm-writeoff class="h-10 rounded-lg bg-brand-500 px-5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+        esc(t('common.confirm')) + '</button></div>'
+      );
+    }
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      const now = UI.now();
+      const work = Query.workById(st.works, Number(UI.param('id')));
+
+      if (!work) {
+        UI.setTitle(t('workAdmin.notFound'));
+        document.getElementById('page').innerHTML =
+          '<div>' + UI.pageHeader({ title: t('workAdmin.notFound') }) +
+          UI.emptyState({
+            icon: 'book',
+            title: t('workAdmin.notFound'),
+            action:
+              '<a href="app-acervo.html" class="rounded-lg bg-brand-500 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+              esc(t('collection.title')) + '</a>',
+          }) + '</div>';
+        return;
+      }
+
+      UI.setTitle(work.title);
+
+      const info = Query.availabilityOf(st.copies, st.loans, work.id);
+      const workCopies = Query.copiesOfWork(st.copies, work.id);
+      const history = Query.loansOfWork(st.loans, st.copies, work.id);
+
+      // ---- Aba Ficha ----
+      const facts = [
+        { label: t('work.isbn'), value: work.isbn },
+        { label: t('work.publisher'), value: work.publisher },
+        { label: t('work.year'), value: String(work.year) },
+        { label: t('work.edition'), value: work.edition },
+        { label: t('work.language'), value: work.language },
+        { label: t('work.pages'), value: UI.fmtNumber(work.pages) },
+        { label: t('work.replacementValue'), value: UI.fmtCurrency(work.replacementValue) },
+        { label: t('work.acquiredAt'), value: UI.fmtDate(work.addedAt) },
+        { label: t('common.copy'), value: UI.fmtNumber(info.total) },
+      ];
+
+      const recordTab =
+        '<div class="grid gap-6 lg:grid-cols-[220px_1fr]"><div>' +
+        UI.workCover(work, 'md') +
+        '<div class="mt-3">' + UI.availabilityPill(info, { detailed: true }) + '</div>' +
+        '<p class="mt-2 text-xs text-muted">' + esc(t('availability.derived')) + '</p>' +
+        '<a href="obra.html?slug=' + encodeURIComponent(work.slug) +
+        '" class="mt-4 flex h-10 items-center justify-center gap-2 rounded-lg border border-themed text-sm font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+        icon('external-link', { size: 15 }) + esc(t('appNav.viewSite')) + '</a></div>' +
+        '<div class="min-w-0">' +
+        '<h2 class="text-lg font-semibold text-heading">' + esc(work.title) + '</h2>' +
+        '<p class="text-sm text-muted">' + esc(work.subtitle) + '</p>' +
+        '<p class="mt-2 text-sm font-medium text-body">' + esc(work.authors.join(' · ')) + '</p>' +
+        '<div class="mt-4 flex flex-wrap gap-2">' +
+        work.subjectIds
+          .map(function (sid) {
+            const subject = Query.subjectById(st.subjects, sid);
+            if (!subject) return '';
+            return (
+              '<span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium" style="background-color:' +
+              esc(subject.color) + '1f;color:' + esc(subject.color) + '">' +
+              icon(subject.icon, { size: 13 }) + esc(subject.name) + '</span>'
+            );
+          })
+          .join('') +
+        '</div>' +
+        '<dl class="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-themed pt-5 sm:grid-cols-3">' +
+        facts
+          .map(
+            (f) =>
+              '<div><dt class="text-xs uppercase tracking-wide text-muted">' + esc(f.label) + '</dt>' +
+              '<dd class="mt-1 text-sm font-medium text-heading">' + esc(f.value) + '</dd></div>'
+          )
+          .join('') +
+        '</dl>' +
+        '<div class="mt-6 border-t border-themed pt-5">' +
+        '<p class="text-xs uppercase tracking-wide text-muted">' + esc(t('work.synopsis')) + '</p>' +
+        '<p class="mt-2 text-sm leading-relaxed text-body">' + esc(work.synopsis) + '</p></div>' +
+        '</div></div>';
+
+      // ---- Aba Exemplares ----
+      const copiesTab =
+        '<div><div class="mb-4 flex flex-wrap items-center justify-between gap-3">' +
+        '<div><p class="text-sm text-muted">' + esc(t('work.copiesDesc')) + '</p></div>' +
+        '<button type="button" data-add-copy="' + work.id + '" class="inline-flex h-10 items-center gap-2 rounded-lg bg-brand-500 px-4 text-sm font-medium text-white transition hover:bg-brand-600">' +
+        icon('plus', { size: 16 }) + esc(t('workAdmin.addCopy')) + '</button></div>' +
+        '<div class="space-y-2">' +
+        workCopies
+          .map(function (copy) {
+            const actions =
+              '<div class="flex items-center gap-1">' +
+              '<button type="button" data-writeoff="' + copy.id + '" title="' + esc(t('workAdmin.writeOff')) +
+              '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-gray-100 hover:text-heading dark:hover:bg-gray-800">' +
+              icon('wrench', { size: 16 }) + '</button>' +
+              '<button type="button" data-remove-copy="' + copy.id + '" title="' + esc(t('common.remove')) +
+              '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-error-50 hover:text-error-500 dark:hover:bg-error-500/10">' +
+              icon('trash', { size: 16 }) + '</button></div>';
+            return UI.copyRow(copy, st.loans, st.readers, { actions: actions });
+          })
+          .join('') +
+        '</div></div>';
+
+      // ---- Aba Histórico ----
+      const historyTab = history.length
+        ? '<div class="overflow-x-auto"><table class="w-full min-w-[720px] text-sm"><thead>' +
+          '<tr class="border-b border-themed text-left text-xs uppercase tracking-wide text-muted">' +
+          ['common.copy', 'workAdmin.colReader', 'workAdmin.colLent', 'workAdmin.colDue', 'workAdmin.colReturned', 'common.status']
+            .map((k) => '<th class="py-3 pr-4 font-medium">' + esc(t(k)) + '</th>')
+            .join('') +
+          '<th class="py-3 font-medium">' + esc(t('workAdmin.colBy')) + '</th></tr></thead>' +
+          '<tbody class="divide-y divide-themed">' +
+          history
+            .slice(0, 30)
+            .map(function (loan) {
+              const copy = st.copies.find((c) => c.id === loan.copyId);
+              const reader = Query.readerById(st.readers, loan.readerId);
+              return (
+                '<tr>' +
+                '<td class="py-3 pr-4 font-mono text-xs text-body">' + esc(copy ? copy.tombo : '—') + '</td>' +
+                '<td class="py-3 pr-4 text-body">' + esc(reader ? reader.name : '—') + '</td>' +
+                '<td class="py-3 pr-4 text-body">' + esc(UI.fmtDate(loan.lentAt)) + '</td>' +
+                '<td class="py-3 pr-4 text-body">' + esc(UI.fmtDate(loan.dueAt)) + '</td>' +
+                '<td class="py-3 pr-4 text-body">' + esc(loan.returnedAt ? UI.fmtDate(loan.returnedAt) : '—') + '</td>' +
+                '<td class="py-3 pr-4">' + UI.statusPill('loan', Query.loanStatus(loan, now), 'sm') + '</td>' +
+                '<td class="py-3 text-xs text-muted">' + esc(loan.lentBy) + '</td></tr>'
+              );
+            })
+            .join('') +
+          '</tbody></table></div>'
+        : UI.emptyState({ icon: 'clock', title: t('workAdmin.historyEmpty') });
+
+      const panels = [recordTab, copiesTab, historyTab];
+
+      document.getElementById('page').innerHTML =
+        '<div>' +
+        UI.pageHeader({
+          title: work.title,
+          subtitle: work.authors.join(', '),
+          crumbs: [
+            { label: t('appNav.dashboard'), href: 'app.html' },
+            { label: t('collection.title'), href: 'app-acervo.html' },
+            { label: work.title },
+          ],
+        }) +
+        '<div class="surface-card rounded-2xl border p-5">' +
+        UI.tabs(
+          [
+            { label: t('workAdmin.tabRecord'), icon: 'file-text' },
+            { label: t('workAdmin.tabCopies') + ' (' + workCopies.length + ')', icon: 'layers' },
+            { label: t('workAdmin.tabHistory'), icon: 'clock' },
+          ],
+          tab
+        ) +
+        '<div class="pt-5 text-sm text-body" role="tabpanel">' + panels[tab] + '</div></div>' +
+        '</div>';
+    };
+
+    // GOTCHA: um handler só, ligado no carregamento — nunca dentro do render.
+    Bind.once('work-admin', function () {
+      document.addEventListener('input', function (e) {
+        if (e.target.id === 'wo-note') note = e.target.value;
+      });
+
+      document.addEventListener('change', function (e) {
+        const radio = e.target.closest('[data-state]');
+        if (!radio) return;
+        nextState = radio.getAttribute('data-state');
+        const box = document.getElementById('writeoff-body');
+        // Só o corpo do modal é redesenhado: o modal vive fora do `#page`.
+        if (box) box.innerHTML = writeOffBody();
+      });
+
+      document.addEventListener('click', function (e) {
+        const tabBtn = e.target.closest('[data-tab]');
+        if (tabBtn) {
+          tab = Number(tabBtn.getAttribute('data-tab'));
+          UI.rerender();
+          return;
+        }
+
+        const addBtn = e.target.closest('[data-add-copy]');
+        if (addBtn) {
+          const st = LB.get();
+          const workId = Number(addBtn.getAttribute('data-add-copy'));
+          const existing = Query.copiesOfWork(st.copies, workId);
+          const created = LB.saveCopy({ workId: workId, shelf: existing[0] ? existing[0].shelf : '', state: 'acervo' });
+          UI.notifySuccess(UI.t('workAdmin.copySaved') + ' — ' + created.tombo);
+          return;
+        }
+
+        const woBtn = e.target.closest('[data-writeoff]');
+        if (woBtn) {
+          openWriteOff(Query.copyById(LB.get().copies, Number(woBtn.getAttribute('data-writeoff'))));
+          return;
+        }
+
+        if (e.target.closest('[data-confirm-writeoff]')) {
+          if (!writeOff) return;
+          LB.setCopyState(writeOff.id, nextState, nextState === 'acervo' ? '' : note);
+          UI.closeModal(MODAL_ID);
+          UI.notifySuccess(UI.t('workAdmin.stateChanged'));
+          return;
+        }
+
+        const removeBtn = e.target.closest('[data-remove-copy]');
+        if (removeBtn) {
+          LB.removeCopy(Number(removeBtn.getAttribute('data-remove-copy')));
+          UI.notifySuccess(UI.t('workAdmin.copyRemoved'));
+        }
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

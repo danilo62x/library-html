@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="app">
+  <div id="page"></div>
+
+  <script>
+    // Acervo do bibliotecário: CRUD de obras. A coluna "Livres" é derivada dos
+    // exemplares na hora — não existe campo de disponibilidade na obra.
+    const PAGE_SIZE = 12;
+    const MODAL_ID = 'work-modal';
+
+    let term = '';
+    let subjectId = '';
+    let page = 1;
+    let editing = null;
+
+    function formValues(work) {
+      const st = LB.get();
+      return {
+        isbn: work ? work.isbn : '',
+        title: work ? work.title : '',
+        subtitle: work ? work.subtitle : '',
+        authors: work ? work.authors.join(', ') : '',
+        publisher: work ? work.publisher : '',
+        year: work ? work.year : new Date().getFullYear(),
+        edition: work ? work.edition : '1ª edição',
+        language: work ? work.language : 'pt-BR',
+        pages: work ? work.pages : 200,
+        synopsis: work ? work.synopsis : '',
+        subjectId: work ? work.subjectIds[0] : st.subjects[0] ? st.subjects[0].id : 1,
+        replacementValue: work ? work.replacementValue : 80,
+      };
+    }
+
+    function openForm(work) {
+      const t = UI.t, esc = UI.esc;
+      const st = LB.get();
+      editing = work || null;
+      const v = formValues(work);
+
+      const text = (name, label, type, hint) =>
+        '<div class="space-y-1.5"><label class="block text-sm font-medium text-heading" for="f-' + name + '">' + esc(label) + '</label>' +
+        '<input id="f-' + name + '" name="' + name + '" type="' + (type || 'text') + '" value="' + esc(v[name]) +
+        '" class="focus-ring w-full rounded-lg border border-themed bg-transparent px-3.5 py-2.5 text-sm text-body"/>' +
+        (hint ? '<p class="text-xs text-muted">' + esc(hint) + '</p>' : '') + '</div>';
+
+      const select = (name, label, options) =>
+        '<div class="space-y-1.5"><label class="block text-sm font-medium text-heading" for="f-' + name + '">' + esc(label) + '</label>' +
+        '<select id="f-' + name + '" name="' + name + '" class="focus-ring w-full rounded-lg border border-themed bg-transparent px-3.5 py-2.5 text-sm text-body">' +
+        options
+          .map((o) => '<option value="' + esc(o.value) + '"' + (String(o.value) === String(v[name]) ? ' selected' : '') + '>' + esc(o.label) + '</option>')
+          .join('') +
+        '</select></div>';
+
+      const body =
+        '<form id="work-form" class="space-y-4">' +
+        '<div class="grid gap-4 sm:grid-cols-2">' +
+        text('title', t('collection.fields.title')) +
+        text('subtitle', t('collection.fields.subtitle')) +
+        text('isbn', t('collection.fields.isbn')) +
+        text('authors', t('collection.fields.authors')) +
+        text('publisher', t('collection.fields.publisher')) +
+        text('edition', t('collection.fields.edition')) +
+        text('year', t('collection.fields.year'), 'number') +
+        text('pages', t('collection.fields.pages'), 'number') +
+        select('language', t('collection.fields.language'), [
+          { value: 'pt-BR', label: 'pt-BR' },
+          { value: 'en', label: 'en' },
+          { value: 'es', label: 'es' },
+        ]) +
+        select('subjectId', t('collection.fields.subjects'), st.subjects.map((s) => ({ value: s.id, label: s.name }))) +
+        text('replacementValue', t('collection.fields.replacementValue'), 'number', t('work.replacementHint')) +
+        '</div>' +
+        '<div class="space-y-1.5"><label class="block text-sm font-medium text-heading" for="f-synopsis">' + esc(t('collection.fields.synopsis')) + '</label>' +
+        '<textarea id="f-synopsis" name="synopsis" rows="4" class="focus-ring w-full rounded-lg border border-themed bg-transparent px-3.5 py-2.5 text-sm text-body">' +
+        esc(v.synopsis) + '</textarea></div>' +
+        '<div class="flex justify-end gap-2 border-t border-themed pt-4">' +
+        '<button type="button" data-modal-close="' + MODAL_ID + '" class="h-10 rounded-lg border border-themed px-4 text-sm font-medium text-body transition hover:bg-gray-50 dark:hover:bg-gray-800">' +
+        esc(t('common.cancel')) + '</button>' +
+        '<button type="submit" class="h-10 rounded-lg bg-brand-500 px-5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+        esc(t('common.save')) + '</button></div></form>';
+
+      UI.openModal(UI.modal(MODAL_ID, { title: work ? t('collection.editWork') : t('collection.newWork'), size: 'xl', body: body }));
+    }
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const st = LB.get();
+      UI.setTitle(t('collection.title'));
+
+      let filtered = Query.searchWorks(st.works, term);
+      if (subjectId) filtered = filtered.filter((w) => w.subjectIds.indexOf(Number(subjectId)) !== -1);
+      filtered = filtered.slice().sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
+
+      const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+      if (page > totalPages) page = totalPages;
+      const rows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+      const table = rows.length
+        ? '<div class="overflow-x-auto"><table class="w-full min-w-[880px] text-sm"><thead>' +
+          '<tr class="border-b border-themed text-left text-xs uppercase tracking-wide text-muted">' +
+          ['collection.colTitle', 'collection.colSubjects', 'collection.colYear', 'collection.colCopies', 'collection.colAvailable', 'collection.colValue']
+            .map((k) => '<th class="px-5 py-3 font-medium">' + esc(t(k)) + '</th>')
+            .join('') +
+          '<th class="px-5 py-3 text-right font-medium">' + esc(t('common.actions')) + '</th></tr></thead>' +
+          '<tbody class="divide-y divide-themed">' +
+          rows
+            .map(function (work) {
+              const info = Query.availabilityOf(st.copies, st.loans, work.id);
+              return (
+                '<tr class="hover:bg-gray-50 dark:hover:bg-gray-800/50">' +
+                '<td class="px-5 py-3">' +
+                '<a href="app-obra.html?id=' + work.id + '" class="block max-w-xs truncate font-medium text-heading hover:text-brand-600 dark:hover:text-brand-400">' +
+                esc(work.title) + '</a>' +
+                '<p class="max-w-xs truncate text-xs text-muted">' + esc(work.authors.join(', ')) + '</p>' +
+                '<p class="font-mono text-[11px] text-muted">' + esc(work.isbn) + '</p></td>' +
+                '<td class="px-5 py-3"><div class="flex flex-wrap gap-1">' +
+                work.subjectIds
+                  .map(function (id) {
+                    const subject = Query.subjectById(st.subjects, id);
+                    if (!subject) return '';
+                    return (
+                      '<span class="rounded-full px-2 py-0.5 text-[11px] font-medium" style="background-color:' +
+                      esc(subject.color) + '1f;color:' + esc(subject.color) + '">' + esc(subject.name) + '</span>'
+                    );
+                  })
+                  .join('') +
+                '</div></td>' +
+                '<td class="px-5 py-3 text-body">' + work.year + '</td>' +
+                '<td class="px-5 py-3 tabular-nums text-body">' + esc(UI.fmtNumber(info.total)) + '</td>' +
+                '<td class="px-5 py-3">' + UI.availabilityPill(info, { size: 'sm' }) + '</td>' +
+                '<td class="px-5 py-3 tabular-nums text-body">' + esc(UI.fmtCurrency(work.replacementValue)) + '</td>' +
+                '<td class="px-5 py-3"><div class="flex items-center justify-end gap-1">' +
+                '<a href="app-obra.html?id=' + work.id + '" title="' + esc(t('common.details')) +
+                '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-gray-100 hover:text-heading dark:hover:bg-gray-800">' +
+                icon('eye', { size: 16 }) + '</a>' +
+                '<button type="button" data-edit="' + work.id + '" title="' + esc(t('common.edit')) +
+                '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-gray-100 hover:text-heading dark:hover:bg-gray-800">' +
+                icon('edit', { size: 16 }) + '</button>' +
+                '<button type="button" data-remove="' + work.id + '" title="' + esc(t('common.remove')) +
+                '" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-error-50 hover:text-error-500 dark:hover:bg-error-500/10">' +
+                icon('trash', { size: 16 }) + '</button>' +
+                '</div></td></tr>'
+              );
+            })
+            .join('') +
+          '</tbody></table></div>'
+        : UI.emptyState({ icon: 'book', title: t('catalog.empty'), description: t('catalog.emptyDesc') });
+
+      document.getElementById('page').innerHTML =
+        '<div>' +
+        UI.pageHeader({
+          title: t('collection.title'),
+          subtitle: t('collection.subtitle'),
+          crumbs: [{ label: t('appNav.dashboard'), href: 'app.html' }, { label: t('collection.title') }],
+          action:
+            '<button type="button" data-new class="inline-flex h-11 items-center gap-2 rounded-lg bg-brand-500 px-5 text-sm font-medium text-white transition hover:bg-brand-600">' +
+            icon('plus', { size: 17 }) + esc(t('collection.newWork')) + '</button>',
+        }) +
+        UI.filterBar({
+          searchId: 'c-term',
+          search: term,
+          searchPlaceholder: t('catalog.placeholder'),
+          controls: UI.filterSelect({
+            id: 'c-subject',
+            value: subjectId,
+            options: [{ value: '', label: t('catalog.anySubject') }].concat(
+              st.subjects.map((s) => ({ value: s.id, label: s.name }))
+            ),
+          }),
+        }) +
+        '<div class="surface-card overflow-hidden rounded-2xl border">' + table + '</div>' +
+        '<div class="mt-6">' + UI.pagination(page, totalPages) + '</div>' +
+        '</div>';
+    };
+
+    // GOTCHA: um handler só, ligado no carregamento — nunca dentro do render.
+    Bind.once('collection', function () {
+      document.addEventListener('input', function (e) {
+        if (e.target.id !== 'c-term') return;
+        term = e.target.value;
+        page = 1;
+        UI.queueRerender();
+      });
+
+      document.addEventListener('change', function (e) {
+        if (e.target.id !== 'c-subject') return;
+        subjectId = e.target.value;
+        page = 1;
+        UI.rerender();
+      });
+
+      document.addEventListener('click', function (e) {
+        if (e.target.closest('[data-new]')) {
+          openForm(null);
+          return;
+        }
+        const editBtn = e.target.closest('[data-edit]');
+        if (editBtn) {
+          openForm(Query.workById(LB.get().works, Number(editBtn.getAttribute('data-edit'))));
+          return;
+        }
+        const removeBtn = e.target.closest('[data-remove]');
+        if (removeBtn) {
+          if (!window.confirm(UI.t('collection.removeConfirm'))) return;
+          LB.removeWork(Number(removeBtn.getAttribute('data-remove')));
+          UI.notifySuccess(UI.t('collection.removed'));
+          return;
+        }
+        const pageBtn = e.target.closest('[data-page]');
+        if (pageBtn) {
+          page = Number(pageBtn.getAttribute('data-page'));
+          UI.rerender();
+        }
+      });
+
+      document.addEventListener('submit', function (e) {
+        if (e.target.id !== 'work-form') return;
+        e.preventDefault();
+        const f = e.target;
+        LB.saveWork({
+          id: editing ? editing.id : undefined,
+          isbn: f.elements.isbn.value,
+          title: f.elements.title.value,
+          subtitle: f.elements.subtitle.value,
+          authors: f.elements.authors.value.split(',').map((a) => a.trim()).filter(Boolean),
+          publisher: f.elements.publisher.value,
+          year: Number(f.elements.year.value),
+          edition: f.elements.edition.value,
+          language: f.elements.language.value,
+          pages: Number(f.elements.pages.value),
+          synopsis: f.elements.synopsis.value,
+          subjectIds: [Number(f.elements.subjectId.value)],
+          replacementValue: Number(f.elements.replacementValue.value),
+        });
+        UI.closeModal(MODAL_ID);
+        UI.notifySuccess(UI.t('collection.saved'));
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>

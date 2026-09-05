@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <title>Acervo — Biblioteca</title>
+  <link rel="stylesheet" href="assets/css/tailwind.css" />
+  <script src="assets/js/bind.js"></script>
+  <script src="assets/js/state.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/format.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/query.js"></script>
+  <script src="assets/js/lb.js"></script>
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/i18n.js"></script>
+  <script src="assets/js/pwa.js"></script>
+</head>
+<body data-shell="public">
+  <div id="page"></div>
+
+  <script>
+    // Como funciona: prazos por perfil, regras de renovação, tabela de multa e
+    // FAQ em acordeão. Os números saem de `rules` — mexer nas Configurações
+    // muda esta página.
+    const PROFILES = ['aluno', 'professor', 'comunidade'];
+    const FAQ_KEYS = ['q1', 'q2', 'q3', 'q4', 'q5'];
+
+    let open = 0;
+
+    window.renderPage = function () {
+      const t = UI.t, icon = UI.icon, esc = UI.esc;
+      const rules = LB.get().rules;
+      UI.setTitle(t('how.title'));
+
+      // O exemplo da multa usa a mesma conta da tela de devolução: 6 dias de
+      // atraso, teto no valor de reposição.
+      const exampleCap = 120;
+      const exampleDays = 6;
+      const exampleAmount = Math.min(exampleDays * rules.finePerDay, exampleCap);
+
+      const TONE = {
+        warning: 'bg-warning-50 text-warning-600 dark:bg-warning-500/15 dark:text-warning-500',
+        info: 'bg-blue-light-50 text-blue-light-600 dark:bg-blue-light-500/15 dark:text-blue-light-500',
+        error: 'bg-error-50 text-error-500 dark:bg-error-500/15',
+      };
+      const refusals = [
+        { icon: 'users', text: t('how.renewQueue'), tone: 'warning' },
+        { icon: 'undo', text: t('how.renewLimit'), tone: 'info' },
+        { icon: 'alert-circle', text: t('how.renewLate'), tone: 'error' },
+      ];
+
+      const termsTable =
+        '<section class="surface-card rounded-2xl border p-6">' +
+        '<h2 class="text-lg font-semibold text-heading">' + esc(t('how.termsTitle')) + '</h2>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(t('how.termsDesc')) + '</p>' +
+        '<div class="mt-5 overflow-x-auto"><table class="w-full min-w-[420px] text-sm"><thead>' +
+        '<tr class="border-b border-themed text-left text-xs uppercase tracking-wide text-muted">' +
+        '<th class="py-2 pr-4 font-medium">' + esc(t('how.profileCol')) + '</th>' +
+        '<th class="py-2 pr-4 font-medium">' + esc(t('how.daysCol')) + '</th>' +
+        '<th class="py-2 pr-4 font-medium">' + esc(t('how.itemsCol')) + '</th>' +
+        '<th class="py-2 font-medium">' + esc(t('how.renewalsCol')) + '</th></tr></thead>' +
+        '<tbody class="divide-y divide-themed">' +
+        PROFILES.map(
+          (p) =>
+            '<tr><td class="py-3 pr-4 font-medium text-heading">' + esc(t('profile.' + p)) + '</td>' +
+            '<td class="py-3 pr-4 text-body">' + esc(t('common.daysCount', { count: rules.term[p].days })) + '</td>' +
+            '<td class="py-3 pr-4 text-body">' + rules.term[p].maxItems + '</td>' +
+            '<td class="py-3 text-body">' + rules.term[p].maxRenewals + '</td></tr>'
+        ).join('') +
+        '</tbody></table></div></section>';
+
+      const renewSection =
+        '<section class="surface-card mt-6 rounded-2xl border p-6">' +
+        '<h2 class="text-lg font-semibold text-heading">' + esc(t('how.renewTitle')) + '</h2>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(t('how.renewDesc')) + '</p>' +
+        '<ul class="mt-5 space-y-3">' +
+        refusals
+          .map(
+            (item) =>
+              '<li class="flex items-start gap-3">' +
+              '<span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ' + TONE[item.tone] + '">' +
+              icon(item.icon, { size: 17 }) + '</span>' +
+              '<p class="pt-1.5 text-sm text-body">' + esc(item.text) + '</p></li>'
+          )
+          .join('') +
+        '</ul></section>';
+
+      const fineSection =
+        '<section class="surface-card mt-6 rounded-2xl border p-6">' +
+        '<h2 class="text-lg font-semibold text-heading">' + esc(t('how.fineTitle')) + '</h2>' +
+        '<p class="mt-1 text-sm text-muted">' + esc(t('how.fineDesc')) + '</p>' +
+        '<p class="mt-4 rounded-xl bg-gray-50 px-4 py-3 font-mono text-sm text-body dark:bg-gray-900/50">' +
+        esc(t('how.fineFormula', { value: UI.fmtCurrency(rules.finePerDay) })) + '</p>' +
+        '<p class="mt-4 text-sm text-body">' +
+        esc(t('how.fineExample', { cap: UI.fmtCurrency(exampleCap), amount: UI.fmtCurrency(exampleAmount) })) + '</p>' +
+        rules.fineExempt
+          .map(
+            (profile) =>
+              '<p class="mt-3 flex items-center gap-2 rounded-lg bg-success-50 px-3 py-2 text-sm text-success-700 dark:bg-success-500/10 dark:text-success-500">' +
+              icon('shield-check', { size: 16 }) + esc(t('how.fineExempt', { profile: t('profile.' + profile) })) + '</p>'
+          )
+          .join('') +
+        '</section>';
+
+      const holdSection =
+        '<section class="surface-card mt-6 rounded-2xl border p-6">' +
+        '<h2 class="text-lg font-semibold text-heading">' + esc(t('how.holdTitle')) + '</h2>' +
+        '<p class="mt-2 text-sm text-body">' + esc(t('how.holdDesc', { days: rules.holdValidDays })) + '</p></section>';
+
+      const faq =
+        '<section class="mt-10">' +
+        '<h2 class="mb-4 text-lg font-semibold text-heading">' + esc(t('how.faqTitle')) + '</h2>' +
+        '<div class="surface-card divide-y divide-themed overflow-hidden rounded-2xl border">' +
+        FAQ_KEYS.map(function (key, i) {
+          const expanded = open === i;
+          return (
+            '<div><button type="button" data-faq="' + i + '" aria-expanded="' + (expanded ? 'true' : 'false') +
+            '" class="flex w-full items-center justify-between gap-4 px-5 py-4 text-left">' +
+            '<span class="text-sm font-medium text-heading">' + esc(t('how.faq.' + key)) + '</span>' +
+            icon('chevron-down', { size: 18, className: 'shrink-0 text-muted transition-transform ' + (expanded ? 'rotate-180' : '') }) +
+            '</button>' +
+            (expanded
+              ? '<p class="px-5 pb-5 text-sm leading-relaxed text-body">' + esc(t('how.faq.' + key.replace('q', 'a'))) + '</p>'
+              : '') +
+            '</div>'
+          );
+        }).join('') +
+        '</div></section>';
+
+      document.getElementById('page').innerHTML =
+        '<div class="mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8">' +
+        '<header class="mb-10 text-center">' +
+        '<span class="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-500 dark:bg-brand-500/15">' +
+        icon('help', { size: 24 }) + '</span>' +
+        '<h1 class="mt-5 text-2xl font-bold text-heading sm:text-title-sm">' + esc(t('how.title')) + '</h1>' +
+        '<p class="mx-auto mt-2 max-w-2xl text-sm text-muted">' + esc(t('how.subtitle')) + '</p></header>' +
+        termsTable + renewSection + fineSection + holdSection + faq +
+        '<div class="mt-10 text-center">' +
+        '<a href="acervo.html" class="inline-flex h-11 items-center gap-2 rounded-lg bg-brand-500 px-6 text-sm font-medium text-white transition hover:bg-brand-600">' +
+        icon('search', { size: 16 }) + esc(t('home.hero.cta')) + '</a></div>' +
+        '</div>';
+    };
+
+    /* GOTCHA (o bug do parking/html): o acordeão é o caso clássico. `#page`
+       sobrevive ao re-render e a troca de idioma redesenha a página inteira —
+       religar o listener aqui faria o segundo clique abrir e fechar de uma vez.
+       `Bind.once` liga uma vez só na vida da página. */
+    Bind.once('how-faq', function () {
+      document.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-faq]');
+        if (!btn) return;
+        const index = Number(btn.getAttribute('data-faq'));
+        open = open === index ? null : index;
+        UI.rerender();
+      });
+    });
+  </script>
+  <script src="assets/js/layout.js"></script>
+</body>
+</html>
