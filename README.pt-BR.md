@@ -6,8 +6,6 @@
 
 Uma biblioteca pública com os dois lados, feita em HTML puro, JavaScript vanilla e Tailwind CSS v4: o acervo onde o leitor busca e reserva, e o balcão onde o bibliotecário empresta, recebe a devolução e baixa a multa. A disponibilidade nunca é um campo gravado — é a contagem de exemplares que não estão emprestados, então uma devolução muda o catálogo na hora. O prazo sai do perfil do leitor, a renovação é recusada enquanto houver alguém na fila de reserva, a multa é calculada no instante em que você olha, com a memória linha a linha, e o exemplar devolvido promove sozinho o próximo da fila. Sessenta obras, cento e quarenta e quatro exemplares, quarenta e cinco leitores e duzentos e vinte empréstimos vêm como dados de exemplo, guardados no `localStorage` — nada precisa de backend.
 
-Prévia ao vivo: https://template.dev.br/preview/library-html/
-
 ## Telas incluídas
 
 17 telas, cobrindo o acervo público e a área autenticada:
@@ -108,11 +106,7 @@ O mesmo sistema existe em cinco tecnologias, com as mesmas telas e a mesma ident
 - Angular 19: https://github.com/danilo62x/library-angular
 - Laravel 11 + Blade: https://github.com/danilo62x/library-laravel
 
-O catálogo completo, de templates grátis e pagos, está em https://template.dev.br
-
-## Apoie este projeto
-
-Este template é gratuito e licenciado sob MIT. Se ele te poupou tempo, você pode apoiar o trabalho com uma doação em https://template.dev.br/doar?template=library-html
+Mais templates gratuitos (painéis admin, sistemas por segmento e apps Flutter): https://github.com/danilo62x?tab=repositories
 
 ## Licença
 
